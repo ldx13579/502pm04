@@ -17,6 +17,7 @@ extern "C" {
 
 #define EEPROM_ADDR_MAGIC       0x00
 #define EEPROM_ADDR_CONFIG      0x04
+#define EEPROM_ADDR_RTC_SAVE    0x20
 #define EEPROM_ADDR_DAILY_LOG   0x40
 #define EEPROM_ADDR_TOTAL       0x60
 #define EEPROM_ADDR_HOUR_LOG    0x80
@@ -74,6 +75,10 @@ uint8_t EEPROM_SaveDailyLog(uint8_t index, DailyLog_t* log);
 uint8_t EEPROM_LoadDailyLog(uint8_t index, DailyLog_t* log);
 uint8_t EEPROM_SaveTotalAmount(uint32_t total);
 uint8_t EEPROM_LoadTotalAmount(uint32_t* total);
+
+uint8_t EEPROM_SaveRTCTime(DateTime_t* datetime);
+uint8_t EEPROM_LoadRTCTime(DateTime_t* datetime);
+
 uint8_t EEPROM_Format(void);
 uint8_t EEPROM_CheckValid(void);
 

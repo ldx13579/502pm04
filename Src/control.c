@@ -30,8 +30,10 @@ void Control_Init(void)
     g_ControlStatus.valveValidStartTime = 0;
     g_ControlStatus.valveValidTotalTime = 0;
     g_ControlStatus.isValveOpenValid = 0;
+    g_ControlStatus.isNightMode = 0;
     
     g_CurrentWindowPos = WINDOW_FULL_CLOSED;
+    g_windowResetPending = 0;
     
     GPIO_ResetBits(RELAY_VALVE_PORT, RELAY_VALVE_PIN);
     GPIO_ResetBits(MOTOR_ROLLING_UP_PORT, MOTOR_ROLLING_UP_PIN);
@@ -41,6 +43,15 @@ void Control_Init(void)
 uint8_t Control_Is_Night_Mode(void)
 {
     return g_SystemStatus.isNightMode;
+}
+
+static uint8_t Is_Sunset_Period(uint8_t hour)
+{
+    if (hour >= NIGHT_MODE_SUNSET_HOUR || hour < NIGHT_MODE_SUNRISE_HOUR)
+    {
+        return 1;
+    }
+    return 0;
 }
 
 void Control_Update_Night_Mode(float lightLux)
@@ -53,6 +64,23 @@ void Control_Update_Night_Mode(float lightLux)
     {
         g_SystemStatus.isNightMode = 0;
     }
+}
+
+void Control_Update_Night_Mode_With_Time(float lightLux, uint8_t currentHour)
+{
+    uint8_t isLowLight = (lightLux < NIGHT_MODE_LIGHT_THRESHOLD);
+    uint8_t isSunsetPeriod = Is_Sunset_Period(currentHour);
+    
+    if (isLowLight && isSunsetPeriod)
+    {
+        g_SystemStatus.isNightMode = 1;
+    }
+    else
+    {
+        g_SystemStatus.isNightMode = 0;
+    }
+    
+    g_ControlStatus.isNightMode = g_SystemStatus.isNightMode;
 }
 
 void Control_Valve_Open(void)
@@ -201,6 +229,30 @@ void Control_Window_ClearFault(void)
 uint8_t Control_Window_HasFault(void)
 {
     return g_ControlStatus.windowInFault;
+}
+
+static uint8_t g_windowResetPending = 0;
+
+void Control_Window_Start_Reset(void)
+{
+    if (g_ControlStatus.windowState != WINDOW_STATE_IDLE)
+    {
+        Control_Window_Stop();
+    }
+    
+    g_windowResetPending = 1;
+}
+
+uint8_t Control_Window_Is_Resetting(void)
+{
+    return g_windowResetPending;
+}
+
+void Control_Window_ClearFault_And_Reset(void)
+{
+    Control_Window_ClearFault();
+    
+    g_windowResetPending = 1;
 }
 
 WindowFault_t Control_Window_GetFaultType(void)
@@ -356,6 +408,12 @@ void Control_Window_Update(float temperature, float humidity)
 
 void Control_Process(void)
 {
+    if (g_windowResetPending && g_ControlStatus.windowState == WINDOW_STATE_IDLE)
+    {
+        g_windowResetPending = 0;
+        Control_Window_MoveTo(WINDOW_FULL_CLOSED);
+    }
+    
     if (Control_Is_Night_Mode() && g_ControlStatus.isValveOpenValid)
     {
         if (g_ControlStatus.valveValidStartTime > 0)

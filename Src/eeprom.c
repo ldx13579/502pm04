@@ -428,3 +428,95 @@ uint8_t EEPROM_LoadTotalAmount(uint32_t* total)
     
     return ret;
 }
+
+uint8_t EEPROM_SaveRTCTime(DateTime_t* datetime)
+{
+    uint8_t ret;
+    uint8_t checksum = 0;
+    uint8_t i;
+    
+    if (datetime == NULL) return 1;
+    
+    ret = EEPROM_WriteByte(EEPROM_ADDR_RTC_SAVE, datetime->second);
+    if (ret != 0) return ret;
+    
+    ret = EEPROM_WriteByte(EEPROM_ADDR_RTC_SAVE + 1, datetime->minute);
+    if (ret != 0) return ret;
+    
+    ret = EEPROM_WriteByte(EEPROM_ADDR_RTC_SAVE + 2, datetime->hour);
+    if (ret != 0) return ret;
+    
+    ret = EEPROM_WriteByte(EEPROM_ADDR_RTC_SAVE + 3, datetime->day);
+    if (ret != 0) return ret;
+    
+    ret = EEPROM_WriteByte(EEPROM_ADDR_RTC_SAVE + 4, datetime->month);
+    if (ret != 0) return ret;
+    
+    ret = EEPROM_WriteWord(EEPROM_ADDR_RTC_SAVE + 5, datetime->year);
+    if (ret != 0) return ret;
+    
+    ret = EEPROM_WriteByte(EEPROM_ADDR_RTC_SAVE + 7, datetime->weekDay);
+    if (ret != 0) return ret;
+    
+    checksum = datetime->second ^ datetime->minute ^ datetime->hour;
+    checksum ^= datetime->day ^ datetime->month ^ (datetime->year & 0xFF);
+    checksum ^= (datetime->year >> 8) ^ datetime->weekDay;
+    
+    ret = EEPROM_WriteByte(EEPROM_ADDR_RTC_SAVE + 8, checksum);
+    if (ret != 0) return ret;
+    
+    return 0;
+}
+
+uint8_t EEPROM_LoadRTCTime(DateTime_t* datetime)
+{
+    uint8_t ret;
+    uint8_t byte;
+    uint16_t word;
+    uint8_t checksumRead = 0;
+    uint8_t checksumCalc = 0;
+    
+    if (datetime == NULL) return 1;
+    
+    ret = EEPROM_ReadByte(EEPROM_ADDR_RTC_SAVE, &byte);
+    if (ret != 0) return ret;
+    datetime->second = byte;
+    
+    ret = EEPROM_ReadByte(EEPROM_ADDR_RTC_SAVE + 1, &byte);
+    if (ret != 0) return ret;
+    datetime->minute = byte;
+    
+    ret = EEPROM_ReadByte(EEPROM_ADDR_RTC_SAVE + 2, &byte);
+    if (ret != 0) return ret;
+    datetime->hour = byte;
+    
+    ret = EEPROM_ReadByte(EEPROM_ADDR_RTC_SAVE + 3, &byte);
+    if (ret != 0) return ret;
+    datetime->day = byte;
+    
+    ret = EEPROM_ReadByte(EEPROM_ADDR_RTC_SAVE + 4, &byte);
+    if (ret != 0) return ret;
+    datetime->month = byte;
+    
+    ret = EEPROM_ReadWord(EEPROM_ADDR_RTC_SAVE + 5, &word);
+    if (ret != 0) return ret;
+    datetime->year = word;
+    
+    ret = EEPROM_ReadByte(EEPROM_ADDR_RTC_SAVE + 7, &byte);
+    if (ret != 0) return ret;
+    datetime->weekDay = byte;
+    
+    ret = EEPROM_ReadByte(EEPROM_ADDR_RTC_SAVE + 8, &checksumRead);
+    if (ret != 0) return ret;
+    
+    checksumCalc = datetime->second ^ datetime->minute ^ datetime->hour;
+    checksumCalc ^= datetime->day ^ datetime->month ^ (datetime->year & 0xFF);
+    checksumCalc ^= (datetime->year >> 8) ^ datetime->weekDay;
+    
+    if (checksumRead != checksumCalc)
+    {
+        return 2;
+    }
+    
+    return 0;
+}

@@ -7,10 +7,17 @@ extern "C" {
 
 #include "stm32f10x.h"
 
-#define FIRMWARE_VERSION        "V2.0.0"
+#define FIRMWARE_VERSION        "V2.1.0"
 #define FIRMWARE_DATE           "2024-05-03"
 
-#define NIGHT_MODE_LIGHT_THRESHOLD   50.0f
+#define NIGHT_MODE_LIGHT_THRESHOLD     50.0f
+#define NIGHT_MODE_SUNSET_HOUR         18
+#define NIGHT_MODE_SUNRISE_HOUR        6
+
+#define RTC_MIN_VALID_YEAR              2020
+#define RTC_MAX_VALID_YEAR              2050
+
+#define CO2_PLANT_ABSORPTION_FACTOR     0.0005f
 #define CO2_HISTORY_COUNT             10
 #define WINDOW_MAX_MOVE_TIME_MS       15000
 #define WINDOW_STALL_CURRENT_THRESHOLD  3000

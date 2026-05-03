@@ -28,6 +28,9 @@ static uint8_t firstSensorRead = 1;
 static uint16_t co2AtValveOpen = 0;
 static uint32_t co2HistoryIndex = 0;
 
+static float g_PlantAbsorptionRate = 0.0f;
+static uint32_t g_PlantAbsorptionStartTime = 0;
+
 static DHT22_Data_t dhtData;
 static MH_Z19_Data_t mhzData;
 static PhotoResult_t photoResult;
@@ -216,6 +219,71 @@ void RTC_SetDateTime(DateTime_t* datetime)
     RTC_WaitForLastTask();
 }
 
+static uint8_t RTC_IsDateTimeValid(DateTime_t* datetime)
+{
+    if (datetime->year < RTC_MIN_VALID_YEAR || datetime->year > RTC_MAX_VALID_YEAR)
+    {
+        return 0;
+    }
+    
+    if (datetime->month < 1 || datetime->month > 12)
+    {
+        return 0;
+    }
+    
+    if (datetime->day < 1 || datetime->day > 31)
+    {
+        return 0;
+    }
+    
+    if (datetime->hour > 23 || datetime->minute > 59 || datetime->second > 59)
+    {
+        return 0;
+    }
+    
+    return 1;
+}
+
+static void RTC_SetDefaultTime(void)
+{
+    DateTime_t defaultTime;
+    
+    defaultTime.year = 2024;
+    defaultTime.month = 1;
+    defaultTime.day = 1;
+    defaultTime.hour = 0;
+    defaultTime.minute = 0;
+    defaultTime.second = 0;
+    defaultTime.weekDay = 1;
+    
+    RTC_SetDateTime(&defaultTime);
+}
+
+static void RTC_ValidateAndFix(void)
+{
+    DateTime_t currentTime;
+    uint8_t ret;
+    
+    RTC_GetDateTime(&currentTime);
+    
+    if (RTC_IsDateTimeValid(&currentTime))
+    {
+        EEPROM_SaveRTCTime(&currentTime);
+        return;
+    }
+    
+    ret = EEPROM_LoadRTCTime(&currentTime);
+    if (ret == 0 && RTC_IsDateTimeValid(&currentTime))
+    {
+        RTC_SetDateTime(&currentTime);
+        return;
+    }
+    
+    RTC_SetDefaultTime();
+    RTC_GetDateTime(&currentTime);
+    EEPROM_SaveRTCTime(&currentTime);
+}
+
 static void Update_CO2_History(void)
 {
     g_SystemStatus.co2History[co2HistoryIndex].co2Value = g_SystemStatus.co2Concentration;
@@ -257,19 +325,53 @@ static float Calculate_CO2_Rate_Of_Change(void)
     return rate;
 }
 
+static void Update_Plant_Absorption_Rate(void)
+{
+    if (g_SystemStatus.lightLux >= NIGHT_MODE_LIGHT_THRESHOLD)
+    {
+        g_PlantAbsorptionRate = Calculate_Plant_CO2_Absorption_Rate(
+            g_SystemConfig.cropType,
+            g_SystemStatus.lightLux,
+            g_SystemStatus.temperature,
+            g_SystemConfig.lai,
+            g_SystemStatus.co2Concentration,
+            GREENHOUSE_VOLUME
+        );
+        
+        if (g_PlantAbsorptionStartTime == 0)
+        {
+            g_PlantAbsorptionStartTime = uwTick;
+        }
+    }
+    else
+    {
+        g_PlantAbsorptionRate = 0.0f;
+        g_PlantAbsorptionStartTime = 0;
+    }
+}
+
 static uint32_t Calculate_Actual_Release_Amount(void)
 {
     float rate = Calculate_CO2_Rate_Of_Change();
     uint32_t releaseAmount = 0;
+    uint32_t plantAbsorbedAmount = 0;
     
     if (g_SystemStatus.isValveOpen && co2AtValveOpen > 0)
     {
         int16_t co2Increase = (int16_t)g_SystemStatus.co2Concentration - (int16_t)co2AtValveOpen;
         
-        if (co2Increase > 0)
+        if (co2Increase >= 0)
         {
             releaseAmount = (uint32_t)((float)co2Increase * CO2_RELEASE_FACTOR * GREENHOUSE_VOLUME);
         }
+        
+        if (g_PlantAbsorptionRate > 0.0f && g_PlantAbsorptionStartTime > 0)
+        {
+            uint32_t absorptionTime = uwTick - g_PlantAbsorptionStartTime;
+            plantAbsorbedAmount = Calculate_Plant_CO2_Absorbed_Amount(g_PlantAbsorptionRate, absorptionTime);
+        }
+        
+        releaseAmount += plantAbsorbedAmount;
     }
     
     g_SystemStatus.actualReleaseAmount = releaseAmount;
@@ -285,6 +387,7 @@ static void Read_Sensors(void)
 {
     uint8_t ret;
     float lux = 0.0f;
+    DateTime_t currentTime;
     
     ret = BH1750_ReadLight(&lux);
     if (ret == 0)
@@ -292,7 +395,9 @@ static void Read_Sensors(void)
         g_SystemStatus.lightLux = lux;
     }
     
-    Control_Update_Night_Mode(g_SystemStatus.lightLux);
+    RTC_GetDateTime(&currentTime);
+    
+    Control_Update_Night_Mode_With_Time(g_SystemStatus.lightLux, currentTime.hour);
     
     ret = DHT22_Read(&dhtData);
     if (ret == 0)
@@ -311,6 +416,7 @@ static void Read_Sensors(void)
         
         g_SystemStatus.co2Concentration = mhzData.co2;
         Update_CO2_History();
+        Update_Plant_Absorption_Rate();
         Calculate_Actual_Release_Amount();
     }
 }
@@ -457,6 +563,8 @@ static void System_Init(void)
     co2HistoryIndex = 0;
     firstSensorRead = 1;
     co2AtValveOpen = 0;
+    g_PlantAbsorptionRate = 0.0f;
+    g_PlantAbsorptionStartTime = 0;
     
     I2C_Init(&BH1750_I2C);
     I2C_Init(&EEPROM_I2C);
@@ -470,6 +578,8 @@ static void System_Init(void)
     EEPROM_Init();
     EEPROM_LoadConfig();
     EEPROM_LoadTotalAmount(&g_SystemStatus.totalReleaseAmount);
+    
+    RTC_ValidateAndFix();
     
     HMI_Init();
     Delay_ms(100);

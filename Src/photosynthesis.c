@@ -148,6 +148,15 @@ uint8_t Photosynthesis_Calculate(CropType_t crop, float light_lux, float tempera
     result->co2_saturation_point = Limit_Value(result->co2_saturation_point, 
                                                  400.0f, params.CO2_saturation_max);
     
+    if (Pn_co2 > 0)
+    {
+        result->co2_absorption_rate = Pn_co2 * lai_factor;
+    }
+    else
+    {
+        result->co2_absorption_rate = 0.0f;
+    }
+    
     return 0;
 }
 
@@ -209,4 +218,62 @@ float Calculate_Efficiency(uint16_t co2_released, uint16_t co2_consumed, float l
     efficiency = Limit_Value(efficiency, 0.0f, 100.0f);
     
     return efficiency;
+}
+
+float Calculate_Plant_CO2_Absorption_Rate(CropType_t crop, float light_lux, float temperature, 
+                                             float lai, float co2_current, float greenhouse_volume)
+{
+    CropParams_t params;
+    float par, temp_factor, lai_factor;
+    float Pmax_eff, Pn_light, Pn_co2;
+    float co2_absorption_rate;
+    
+    if (crop >= CROP_MAX || greenhouse_volume <= 0.0f)
+        return 0.0f;
+    
+    params = Crop_Table[crop];
+    
+    if (light_lux < NIGHT_MODE_LIGHT_THRESHOLD)
+    {
+        return 0.0f;
+    }
+    
+    par = light_lux * 0.018f;
+    
+    lai_factor = 1.0f - expf(-0.6f * lai);
+    lai_factor = Limit_Value(lai_factor, 0.1f, 1.0f);
+    
+    temp_factor = Calculate_Temp_Factor(temperature, params.temp_opt, params.temp_coeff);
+    
+    Pmax_eff = params.Pmax * lai_factor * temp_factor;
+    
+    Pn_light = Calculate_Light_Response(par, Pmax_eff, params.alpha, params.theta, params.Rd);
+    
+    if (Pn_light <= 0)
+    {
+        return 0.0f;
+    }
+    
+    Pn_co2 = Calculate_CO2_Response(co2_current, params.CO2_compensation, 
+                                     params.CO2_saturation_max, Pn_light);
+    
+    if (Pn_co2 <= 0)
+    {
+        return 0.0f;
+    }
+    
+    co2_absorption_rate = Pn_co2 * lai_factor * CO2_PLANT_ABSORPTION_FACTOR / greenhouse_volume;
+    
+    return Limit_Value(co2_absorption_rate, 0.0f, 10.0f);
+}
+
+uint32_t Calculate_Plant_CO2_Absorbed_Amount(float absorption_rate, uint32_t time_ms)
+{
+    float time_seconds = (float)time_ms / 1000.0f;
+    float amount = absorption_rate * time_seconds;
+    
+    if (amount < 0.0f)
+        amount = 0.0f;
+    
+    return (uint32_t)amount;
 }

@@ -77,6 +77,11 @@ uint32_t Control_Get_Valid_Release_Time(void);
 void Control_Reset_Valid_Release_Time(void);
 uint8_t Control_Is_Night_Mode(void);
 void Control_Update_Night_Mode(float lightLux);
+void Control_Update_Night_Mode_With_Time(float lightLux, uint8_t currentHour);
+
+void Control_Window_ClearFault_And_Reset(void);
+void Control_Window_Start_Reset(void);
+uint8_t Control_Window_Is_Resetting(void);
 
 #ifdef __cplusplus
 }
