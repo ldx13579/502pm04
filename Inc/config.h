@@ -98,6 +98,11 @@ typedef struct {
     uint16_t tempThresholdLow;
     uint8_t humidityThresholdHigh;
     uint16_t valveDelay;
+    
+    float greenhouseVolumeCubicM;
+    float storageVolumeLiters;
+    uint8_t fanCount;
+    uint8_t sensorCount;
 } SystemConfig_t;
 
 typedef struct {

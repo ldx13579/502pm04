@@ -5,6 +5,10 @@
 Fan_Control_Handle_t g_Fan_Control_Handle;
 extern uint32_t uwTick;
 
+PWM_Channel_Map_t g_PWM_ChannelMap[PWM_MAX_FAN_COUNT];
+
+static uint8_t g_pwmTimerInitialized[PWM_TIM_MAX] = {0};
+
 void Fan_Control_Init(void)
 {
     uint8_t i;
@@ -478,47 +482,256 @@ void Fan_Control_HomeAll(void)
     g_Fan_Control_Handle.optimalAngle = FAN_ANGLE_DEFAULT;
 }
 
-static uint8_t g_pwmInitialized = 0;
-
-void Fan_PWM_Init(void)
+TIM_TypeDef* PWM_Map_GetTIM(PWM_Timer_Index_t idx)
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
-    TIM_TimeBaseInitTypeDef TIM_TimeBaseStructure;
-    TIM_OCInitTypeDef TIM_OCInitStructure;
+    switch (idx)
+    {
+        case PWM_TIM_1: return TIM1;
+        case PWM_TIM_2: return TIM2;
+        case PWM_TIM_3: return TIM3;
+        case PWM_TIM_4: return TIM4;
+        default: return NULL;
+    }
+}
+
+uint32_t PWM_Map_GetTIMClock(PWM_Timer_Index_t idx)
+{
+    switch (idx)
+    {
+        case PWM_TIM_1: return RCC_APB2Periph_TIM1;
+        case PWM_TIM_2: return RCC_APB1Periph_TIM2;
+        case PWM_TIM_3: return RCC_APB1Periph_TIM3;
+        case PWM_TIM_4: return RCC_APB1Periph_TIM4;
+        default: return 0;
+    }
+}
+
+uint16_t PWM_Map_GetChannel(PWM_Channel_Index_t idx)
+{
+    switch (idx)
+    {
+        case PWM_CH_1: return TIM_Channel_1;
+        case PWM_CH_2: return TIM_Channel_2;
+        case PWM_CH_3: return TIM_Channel_3;
+        case PWM_CH_4: return TIM_Channel_4;
+        default: return TIM_Channel_1;
+    }
+}
+
+uint8_t PWM_Map_IsValid(uint8_t fanId)
+{
+    if (fanId >= PWM_MAX_FAN_COUNT)
+    {
+        return 0;
+    }
     
-    if (g_pwmInitialized)
+    return g_PWM_ChannelMap[fanId].enabled;
+}
+
+void PWM_Map_Init(void)
+{
+    memset(g_PWM_ChannelMap, 0, sizeof(g_PWM_ChannelMap));
+    memset(g_pwmTimerInitialized, 0, sizeof(g_pwmTimerInitialized));
+    
+    PWM_Map_ConfigureChannel(0, PWM_TIM_2, PWM_CH_1, GPIOA, GPIO_Pin_0, GPIO_PinSource0, 0);
+    PWM_Map_ConfigureChannel(1, PWM_TIM_2, PWM_CH_2, GPIOA, GPIO_Pin_1, GPIO_PinSource1, 0);
+}
+
+uint8_t PWM_Map_ConfigureChannel(uint8_t fanId, 
+                                    PWM_Timer_Index_t timerIdx,
+                                    PWM_Channel_Index_t chIdx,
+                                    GPIO_TypeDef* port,
+                                    uint16_t pin,
+                                    uint8_t pinSource,
+                                    uint8_t remap)
+{
+    if (fanId >= PWM_MAX_FAN_COUNT)
+    {
+        return 0;
+    }
+    
+    if (timerIdx >= PWM_TIM_MAX || chIdx >= PWM_CH_MAX)
+    {
+        return 0;
+    }
+    
+    g_PWM_ChannelMap[fanId].timerIndex = timerIdx;
+    g_PWM_ChannelMap[fanId].channelIndex = chIdx;
+    g_PWM_ChannelMap[fanId].remap = remap;
+    g_PWM_ChannelMap[fanId].gpioConfig.port = port;
+    g_PWM_ChannelMap[fanId].gpioConfig.pin = pin;
+    g_PWM_ChannelMap[fanId].gpioConfig.pinSource = pinSource;
+    g_PWM_ChannelMap[fanId].enabled = 1;
+    
+    return 1;
+}
+
+static void PWM_Map_InitTimer(PWM_Timer_Index_t timerIdx)
+{
+    TIM_TimeBaseInitTypeDef TIM_TimeBaseStructure;
+    TIM_TypeDef* TIMx;
+    
+    if (timerIdx >= PWM_TIM_MAX)
     {
         return;
     }
     
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_AFIO, ENABLE);
+    if (g_pwmTimerInitialized[timerIdx])
+    {
+        return;
+    }
     
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0 | GPIO_Pin_1;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
-    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    TIMx = PWM_Map_GetTIM(timerIdx);
+    if (TIMx == NULL)
+    {
+        return;
+    }
+    
+    if (timerIdx == PWM_TIM_1)
+    {
+        RCC_APB2PeriphClockCmd(PWM_Map_GetTIMClock(timerIdx), ENABLE);
+    }
+    else
+    {
+        RCC_APB1PeriphClockCmd(PWM_Map_GetTIMClock(timerIdx), ENABLE);
+    }
+    
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_AFIO, ENABLE);
     
     TIM_TimeBaseStructure.TIM_Period = PWM_TIM_PERIOD;
     TIM_TimeBaseStructure.TIM_Prescaler = PWM_TIM_PRESCALER;
     TIM_TimeBaseStructure.TIM_ClockDivision = 0;
     TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_Up;
-    TIM_TimeBaseInit(TIM2, &TIM_TimeBaseStructure);
+    TIM_TimeBaseStructure.TIM_RepetitionCounter = 0;
+    TIM_TimeBaseInit(TIMx, &TIM_TimeBaseStructure);
+    
+    TIM_Cmd(TIMx, ENABLE);
+    
+    if (timerIdx == PWM_TIM_1)
+    {
+        TIM_CtrlPWMOutputs(TIMx, ENABLE);
+    }
+    
+    g_pwmTimerInitialized[timerIdx] = 1;
+}
+
+static void PWM_Map_InitChannel(uint8_t fanId)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+    TIM_OCInitTypeDef TIM_OCInitStructure;
+    PWM_Channel_Map_t* map;
+    TIM_TypeDef* TIMx;
+    uint16_t channel;
+    
+    if (!PWM_Map_IsValid(fanId))
+    {
+        return;
+    }
+    
+    map = &g_PWM_ChannelMap[fanId];
+    TIMx = PWM_Map_GetTIM(map->timerIndex);
+    channel = PWM_Map_GetChannel(map->channelIndex);
+    
+    if (TIMx == NULL)
+    {
+        return;
+    }
+    
+    PWM_Map_InitTimer(map->timerIndex);
+    
+    if (map->remap > 0)
+    {
+        GPIO_PinRemapConfig(map->remap, ENABLE);
+    }
+    
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | 
+                            RCC_APB2Periph_GPIOC | RCC_APB2Periph_GPIOD, ENABLE);
+    
+    GPIO_InitStructure.GPIO_Pin = map->gpioConfig.pin;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(map->gpioConfig.port, &GPIO_InitStructure);
     
     TIM_OCInitStructure.TIM_OCMode = TIM_OCMode_PWM1;
     TIM_OCInitStructure.TIM_OutputState = TIM_OutputState_Enable;
+    TIM_OCInitStructure.TIM_OutputNState = TIM_OutputNState_Disable;
     TIM_OCInitStructure.TIM_Pulse = PWM_DUTY_CYCLE_MIN;
     TIM_OCInitStructure.TIM_OCPolarity = TIM_OCPolarity_High;
+    TIM_OCInitStructure.TIM_OCNPolarity = TIM_OCNPolarity_High;
+    TIM_OCInitStructure.TIM_OCIdleState = TIM_OCIdleState_Reset;
+    TIM_OCInitStructure.TIM_OCNIdleState = TIM_OCNIdleState_Reset;
     
-    TIM_OC1Init(TIM2, &TIM_OCInitStructure);
-    TIM_OC1PreloadConfig(TIM2, TIM_OCPreload_Enable);
+    switch (channel)
+    {
+        case TIM_Channel_1:
+            TIM_OC1Init(TIMx, &TIM_OCInitStructure);
+            TIM_OC1PreloadConfig(TIMx, TIM_OCPreload_Enable);
+            break;
+        case TIM_Channel_2:
+            TIM_OC2Init(TIMx, &TIM_OCInitStructure);
+            TIM_OC2PreloadConfig(TIMx, TIM_OCPreload_Enable);
+            break;
+        case TIM_Channel_3:
+            TIM_OC3Init(TIMx, &TIM_OCInitStructure);
+            TIM_OC3PreloadConfig(TIMx, TIM_OCPreload_Enable);
+            break;
+        case TIM_Channel_4:
+            TIM_OC4Init(TIMx, &TIM_OCInitStructure);
+            TIM_OC4PreloadConfig(TIMx, TIM_OCPreload_Enable);
+            break;
+    }
+}
+
+static void PWM_Map_SetCompare(uint8_t fanId, uint16_t compare)
+{
+    PWM_Channel_Map_t* map;
+    TIM_TypeDef* TIMx;
+    uint16_t channel;
     
-    TIM_OC2Init(TIM2, &TIM_OCInitStructure);
-    TIM_OC2PreloadConfig(TIM2, TIM_OCPreload_Enable);
+    if (!PWM_Map_IsValid(fanId))
+    {
+        return;
+    }
     
-    TIM_Cmd(TIM2, ENABLE);
+    map = &g_PWM_ChannelMap[fanId];
+    TIMx = PWM_Map_GetTIM(map->timerIndex);
+    channel = PWM_Map_GetChannel(map->channelIndex);
     
-    g_pwmInitialized = 1;
+    if (TIMx == NULL)
+    {
+        return;
+    }
+    
+    switch (channel)
+    {
+        case TIM_Channel_1:
+            TIM_SetCompare1(TIMx, compare);
+            break;
+        case TIM_Channel_2:
+            TIM_SetCompare2(TIMx, compare);
+            break;
+        case TIM_Channel_3:
+            TIM_SetCompare3(TIMx, compare);
+            break;
+        case TIM_Channel_4:
+            TIM_SetCompare4(TIMx, compare);
+            break;
+    }
+}
+
+void Fan_PWM_Init(void)
+{
+    uint8_t i;
+    
+    PWM_Map_Init();
+    
+    for (i = 0; i < FAN_COUNT; i++)
+    {
+        if (g_PWM_ChannelMap[i].enabled)
+        {
+            PWM_Map_InitChannel(i);
+        }
+    }
 }
 
 void Fan_PWM_DeInit(void)
@@ -576,14 +789,9 @@ int16_t Fan_PWM_DutyCycleToAngle(uint16_t dutyCycle)
 
 Fan_Status_t Fan_PWM_SetDutyCycle(uint8_t fanId, uint16_t dutyCycle)
 {
-    if (fanId >= FAN_COUNT)
+    if (!PWM_Map_IsValid(fanId))
     {
         return FAN_ERROR;
-    }
-    
-    if (!g_pwmInitialized)
-    {
-        Fan_PWM_Init();
     }
     
     if (dutyCycle < PWM_DUTY_CYCLE_MIN)
@@ -595,17 +803,13 @@ Fan_Status_t Fan_PWM_SetDutyCycle(uint8_t fanId, uint16_t dutyCycle)
         dutyCycle = PWM_DUTY_CYCLE_MAX;
     }
     
-    g_Fan_Control_Handle.fans[fanId].pwmState.targetDutyCycle = dutyCycle;
-    g_Fan_Control_Handle.fans[fanId].pwmState.currentDutyCycle = dutyCycle;
+    if (fanId < FAN_COUNT)
+    {
+        g_Fan_Control_Handle.fans[fanId].pwmState.targetDutyCycle = dutyCycle;
+        g_Fan_Control_Handle.fans[fanId].pwmState.currentDutyCycle = dutyCycle;
+    }
     
-    if (fanId == 0)
-    {
-        TIM_SetCompare1(TIM2, dutyCycle);
-    }
-    else if (fanId == 1)
-    {
-        TIM_SetCompare2(TIM2, dutyCycle);
-    }
+    PWM_Map_SetCompare(fanId, dutyCycle);
     
     return FAN_OK;
 }

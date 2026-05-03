@@ -138,9 +138,13 @@ uint8_t CO2_Heatmap_GetColorIndex(uint16_t value, uint16_t minVal, uint16_t maxV
 
 float IDW_CalculateDistance(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2);
 float IDW_CalculateWeight(float distance, float powerParam);
+float IDW_CalculateDynamicPowerParam(uint8_t validSensorCount, float avgDistance);
 uint16_t IDW_InterpolatePoint(uint16_t targetX, uint16_t targetY,
                                 CO2_DiffusionSensor_t* sensors, uint8_t sensorCount);
+uint16_t IDW_InterpolatePoint_Dynamic(uint16_t targetX, uint16_t targetY,
+                                        CO2_DiffusionSensor_t* sensors, uint8_t sensorCount);
 void CO2_Heatmap_InterpolateIDW(CO2_Heatmap_t* heatmap, CO2_DiffusionSensor_t* sensors, uint8_t count);
+void CO2_Heatmap_InterpolateIDW_Dynamic(CO2_Heatmap_t* heatmap, CO2_DiffusionSensor_t* sensors, uint8_t count);
 
 uint8_t Leakage_Detect(void);
 uint8_t Leakage_DetectByGradient(void);

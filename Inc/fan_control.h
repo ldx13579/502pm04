@@ -22,20 +22,42 @@ extern "C" {
 #define FAN_CYCLE_INTERVAL_MS      30000
 #define FAN_ADJUST_INTERVAL_MS     10000
 
-#define PWM_FAN0_PORT              GPIOA
-#define PWM_FAN0_PIN               GPIO_Pin_0
-#define PWM_FAN0_TIM               TIM2
-#define PWM_FAN0_TIM_CHANNEL       TIM_Channel_1
+#define PWM_MAX_FAN_COUNT          8
 
-#define PWM_FAN1_PORT              GPIOA
-#define PWM_FAN1_PIN               GPIO_Pin_1
-#define PWM_FAN1_TIM               TIM2
-#define PWM_FAN1_TIM_CHANNEL       TIM_Channel_2
+#define PWM_TIM_PRESCALER          71
+#define PWM_TIM_PERIOD             19999
+#define PWM_DUTY_CYCLE_MIN         500
+#define PWM_DUTY_CYCLE_MAX         2500
 
-#define FEEDBACK_FAN0_PORT         GPIOB
-#define FEEDBACK_FAN0_PIN          GPIO_Pin_0
-#define FEEDBACK_FAN1_PORT         GPIOB
-#define FEEDBACK_FAN1_PIN          GPIO_Pin_1
+typedef enum {
+    PWM_TIM_1 = 0,
+    PWM_TIM_2,
+    PWM_TIM_3,
+    PWM_TIM_4,
+    PWM_TIM_MAX
+} PWM_Timer_Index_t;
+
+typedef enum {
+    PWM_CH_1 = 0,
+    PWM_CH_2,
+    PWM_CH_3,
+    PWM_CH_4,
+    PWM_CH_MAX
+} PWM_Channel_Index_t;
+
+typedef struct {
+    GPIO_TypeDef* port;
+    uint16_t pin;
+    uint8_t pinSource;
+} PWM_GPIO_Config_t;
+
+typedef struct {
+    PWM_Timer_Index_t timerIndex;
+    PWM_Channel_Index_t channelIndex;
+    uint8_t remap;
+    PWM_GPIO_Config_t gpioConfig;
+    uint8_t enabled;
+} PWM_Channel_Map_t;
 
 #define FAN_MOVE_TIMEOUT_MS        5000
 #define FAN_ANGLE_TOLERANCE        5
@@ -138,6 +160,20 @@ typedef struct {
 } Fan_Control_Handle_t;
 
 extern Fan_Control_Handle_t g_Fan_Control_Handle;
+extern PWM_Channel_Map_t g_PWM_ChannelMap[PWM_MAX_FAN_COUNT];
+
+void PWM_Map_Init(void);
+uint8_t PWM_Map_ConfigureChannel(uint8_t fanId, 
+                                    PWM_Timer_Index_t timerIdx,
+                                    PWM_Channel_Index_t chIdx,
+                                    GPIO_TypeDef* port,
+                                    uint16_t pin,
+                                    uint8_t pinSource,
+                                    uint8_t remap);
+uint8_t PWM_Map_IsValid(uint8_t fanId);
+TIM_TypeDef* PWM_Map_GetTIM(PWM_Timer_Index_t idx);
+uint32_t PWM_Map_GetTIMClock(PWM_Timer_Index_t idx);
+uint16_t PWM_Map_GetChannel(PWM_Channel_Index_t idx);
 
 void Fan_Control_Init(void);
 void Fan_Control_Enable(void);

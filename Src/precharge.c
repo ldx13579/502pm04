@@ -3,9 +3,223 @@
 #include "config.h"
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 Precharge_Handle_t g_Precharge_Handle;
 extern uint32_t uwTick;
+extern SystemConfig_t g_SystemConfig;
+
+Compress_Calc_Mode_t g_Compressibility_Mode = COMPRESS_MODE_HYBRID;
+
+Compressibility_Table_Entry_t g_CO2_Compressibility_Table[COMPRESSIBILITY_TABLE_SIZE] = {
+    {0.0f,      1.0000f, 298.15f},
+    {100.0f,    0.9990f, 298.15f},
+    {500.0f,    0.9950f, 298.15f},
+    {1000.0f,   0.9900f, 298.15f},
+    {2000.0f,   0.9800f, 298.15f},
+    {3000.0f,   0.9650f, 298.15f},
+    {5000.0f,   0.9200f, 298.15f},
+    {7000.0f,   0.8500f, 298.15f},
+    {9000.0f,   0.7800f, 298.15f},
+    {10000.0f,  0.7500f, 298.15f}
+};
+
+float Compressibility_InitTable(void)
+{
+    return 0.994f;
+}
+
+float Compressibility_GetFromLookup(float pressureKPa, float temperatureK)
+{
+    uint8_t i;
+    float z1, z2, p1, p2;
+    float ratio;
+    
+    if (pressureKPa <= 0.0f)
+    {
+        return 1.0f;
+    }
+    
+    if (pressureKPa >= g_CO2_Compressibility_Table[COMPRESSIBILITY_TABLE_SIZE - 1].pressureKPa)
+    {
+        return g_CO2_Compressibility_Table[COMPRESSIBILITY_TABLE_SIZE - 1].compressibility;
+    }
+    
+    for (i = 0; i < COMPRESSIBILITY_TABLE_SIZE - 1; i++)
+    {
+        p1 = g_CO2_Compressibility_Table[i].pressureKPa;
+        p2 = g_CO2_Compressibility_Table[i + 1].pressureKPa;
+        z1 = g_CO2_Compressibility_Table[i].compressibility;
+        z2 = g_CO2_Compressibility_Table[i + 1].compressibility;
+        
+        if (pressureKPa >= p1 && pressureKPa <= p2)
+        {
+            if (p2 == p1)
+            {
+                return z1;
+            }
+            
+            ratio = (pressureKPa - p1) / (p2 - p1);
+            return z1 + ratio * (z2 - z1);
+        }
+    }
+    
+    return 0.994f;
+}
+
+float Compressibility_GetFromPolynomial(float pressureKPa, float temperatureK)
+{
+    float pMPa;
+    float z;
+    
+    if (pressureKPa <= 0.0f)
+    {
+        return 1.0f;
+    }
+    
+    pMPa = pressureKPa / 1000.0f;
+    
+    if (temperatureK < 273.15f)
+    {
+        temperatureK = 273.15f;
+    }
+    if (temperatureK > 350.0f)
+    {
+        temperatureK = 350.0f;
+    }
+    
+    if (pMPa <= 1.0f)
+    {
+        z = 1.0f - 0.01f * pMPa;
+    }
+    else if (pMPa <= 3.0f)
+    {
+        z = 1.0f - 0.011f * pMPa;
+    }
+    else if (pMPa <= 5.0f)
+    {
+        z = 1.0f - 0.016f * pMPa;
+    }
+    else if (pMPa <= 7.0f)
+    {
+        z = 1.0f - 0.022f * pMPa;
+    }
+    else
+    {
+        z = 1.0f - 0.025f * pMPa;
+    }
+    
+    if (temperatureK > 298.15f)
+    {
+        z += 0.0002f * (temperatureK - 298.15f);
+    }
+    
+    if (z < 0.7f)
+    {
+        z = 0.7f;
+    }
+    if (z > 1.0f)
+    {
+        z = 1.0f;
+    }
+    
+    return z;
+}
+
+float Compressibility_Get(float pressureKPa, float temperatureK, Compress_Calc_Mode_t mode)
+{
+    float zLookup, zPoly;
+    float pMPa;
+    
+    if (pressureKPa <= 0.0f)
+    {
+        return 1.0f;
+    }
+    
+    pMPa = pressureKPa / 1000.0f;
+    
+    switch (mode)
+    {
+        case COMPRESS_MODE_LOOKUP:
+            return Compressibility_GetFromLookup(pressureKPa, temperatureK);
+            
+        case COMPRESS_MODE_POLYNOMIAL:
+            return Compressibility_GetFromPolynomial(pressureKPa, temperatureK);
+            
+        case COMPRESS_MODE_HYBRID:
+        default:
+            zLookup = Compressibility_GetFromLookup(pressureKPa, temperatureK);
+            zPoly = Compressibility_GetFromPolynomial(pressureKPa, temperatureK);
+            
+            if (pMPa <= 2.0f)
+            {
+                return zLookup;
+            }
+            else if (pMPa <= 5.0f)
+            {
+                return (zLookup + zPoly) * 0.5f;
+            }
+            else
+            {
+                return zPoly;
+            }
+    }
+}
+
+float Compressibility_GetCO2Default(float pressureKPa)
+{
+    return Compressibility_Get(pressureKPa, ROOM_TEMPERATURE_K, g_Compressibility_Mode);
+}
+
+float GasState_CalculateMoles_Real_Dynamic(float pressureKPa, float volumeCubicM, float temperatureK)
+{
+    float compressibility;
+    float idealMoles;
+    
+    if (pressureKPa <= 0.0f || volumeCubicM <= 0.0f || temperatureK <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    compressibility = Compressibility_Get(pressureKPa, temperatureK, g_Compressibility_Mode);
+    
+    idealMoles = GasState_CalculateMoles_Ideal(pressureKPa, volumeCubicM, temperatureK);
+    
+    return idealMoles / compressibility;
+}
+
+float GasState_CalculatePressure_Real_Dynamic(float moles, float volumeCubicM, float temperatureK)
+{
+    float idealPressure;
+    float compressibility;
+    float currentPressure;
+    uint8_t iterations = 0;
+    float delta;
+    
+    if (moles <= 0.0f || volumeCubicM <= 0.0f || temperatureK <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    idealPressure = GasState_CalculatePressure_Ideal(moles, volumeCubicM, temperatureK);
+    
+    currentPressure = idealPressure;
+    
+    for (iterations = 0; iterations < 5; iterations++)
+    {
+        compressibility = Compressibility_Get(currentPressure, temperatureK, g_Compressibility_Mode);
+        
+        currentPressure = idealPressure * compressibility;
+        
+        delta = fabs(currentPressure - idealPressure * compressibility);
+        if (delta < 0.1f)
+        {
+            break;
+        }
+    }
+    
+    return currentPressure;
+}
 
 void Precharge_Init(void)
 {
@@ -632,7 +846,14 @@ void Storage_CalculateFromPressure(Storage_Calculation_t* calc,
     
     if (storageVolumeLiters <= 0.0f)
     {
-        storageVolumeLiters = PRECHARGE_STORAGE_VOLUME_L;
+        if (g_SystemConfig.storageVolumeLiters > 0.0f)
+        {
+            storageVolumeLiters = g_SystemConfig.storageVolumeLiters;
+        }
+        else
+        {
+            storageVolumeLiters = PRECHARGE_STORAGE_VOLUME_L;
+        }
     }
     
     if (temperatureK <= 0.0f)
@@ -642,18 +863,16 @@ void Storage_CalculateFromPressure(Storage_Calculation_t* calc,
     
     volumeCubicM = storageVolumeLiters * LITERS_TO_CUBIC_METERS;
     
-    currentMoles = GasState_CalculateMoles_Real(
+    currentMoles = GasState_CalculateMoles_Real_Dynamic(
         (float)currentPressureKPa,
         volumeCubicM,
-        temperatureK,
-        PRECHARGE_CO2_COMPRESSIBILITY
+        temperatureK
     );
     
-    targetMoles = GasState_CalculateMoles_Real(
+    targetMoles = GasState_CalculateMoles_Real_Dynamic(
         (float)targetPressureKPa,
         volumeCubicM,
-        temperatureK,
-        PRECHARGE_CO2_COMPRESSIBILITY
+        temperatureK
     );
     
     if (targetMoles > currentMoles)
@@ -687,7 +906,14 @@ uint16_t Storage_CalculatePressureFromNeed(float neededMassGrams,
     
     if (storageVolumeLiters <= 0.0f)
     {
-        storageVolumeLiters = PRECHARGE_STORAGE_VOLUME_L;
+        if (g_SystemConfig.storageVolumeLiters > 0.0f)
+        {
+            storageVolumeLiters = g_SystemConfig.storageVolumeLiters;
+        }
+        else
+        {
+            storageVolumeLiters = PRECHARGE_STORAGE_VOLUME_L;
+        }
     }
     
     if (temperatureK <= 0.0f)
@@ -702,11 +928,10 @@ uint16_t Storage_CalculatePressureFromNeed(float neededMassGrams,
     
     targetMoles = currentMoles + neededMoles;
     
-    targetPressureKPa = GasState_CalculatePressure_Real(
+    targetPressureKPa = GasState_CalculatePressure_Real_Dynamic(
         targetMoles,
         volumeCubicM,
-        temperatureK,
-        PRECHARGE_CO2_COMPRESSIBILITY
+        temperatureK
     );
     
     if (targetPressureKPa > (float)PRECHARGE_STORAGE_MAX_PRESSURE)
@@ -727,9 +952,21 @@ float Precharge_CalculateCO2MassFromPPM(float ppmDiff, float greenhouseVolumeCub
     float moles;
     float massGrams;
     
-    if (ppmDiff <= 0.0f || greenhouseVolumeCubicM <= 0.0f)
+    if (ppmDiff <= 0.0f)
     {
         return 0.0f;
+    }
+    
+    if (greenhouseVolumeCubicM <= 0.0f)
+    {
+        if (g_SystemConfig.greenhouseVolumeCubicM > 0.0f)
+        {
+            greenhouseVolumeCubicM = g_SystemConfig.greenhouseVolumeCubicM;
+        }
+        else
+        {
+            greenhouseVolumeCubicM = GREENHOUSE_VOLUME_CUBIC_M;
+        }
     }
     
     moles = GasState_PPMToMoles(ppmDiff, greenhouseVolumeCubicM, ROOM_TEMPERATURE_K);
@@ -744,9 +981,21 @@ float Precharge_CalculatePPMDiffFromMass(float massGrams, float greenhouseVolume
     float moles;
     float ppm;
     
-    if (massGrams <= 0.0f || greenhouseVolumeCubicM <= 0.0f)
+    if (massGrams <= 0.0f)
     {
         return 0.0f;
+    }
+    
+    if (greenhouseVolumeCubicM <= 0.0f)
+    {
+        if (g_SystemConfig.greenhouseVolumeCubicM > 0.0f)
+        {
+            greenhouseVolumeCubicM = g_SystemConfig.greenhouseVolumeCubicM;
+        }
+        else
+        {
+            greenhouseVolumeCubicM = GREENHOUSE_VOLUME_CUBIC_M;
+        }
     }
     
     moles = GasState_GramsToMoles(massGrams, CO2_MOLAR_MASS_G_PER_MOL);

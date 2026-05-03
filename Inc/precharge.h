@@ -29,6 +29,21 @@ extern "C" {
 #define LITERS_TO_CUBIC_METERS            0.001f
 #define KPA_TO_PA                         1000.0f
 
+#define COMPRESSIBILITY_TABLE_SIZE        10
+#define COMPRESSIBILITY_MAX_PRESSURE_KPA  10000.0f
+
+typedef enum {
+    COMPRESS_MODE_LOOKUP = 0,
+    COMPRESS_MODE_POLYNOMIAL,
+    COMPRESS_MODE_HYBRID
+} Compress_Calc_Mode_t;
+
+typedef struct {
+    float pressureKPa;
+    float compressibility;
+    float temperatureK;
+} Compressibility_Table_Entry_t;
+
 typedef enum {
     GAS_STATE_IDEAL = 0,
     GAS_STATE_REAL
@@ -166,6 +181,18 @@ float GasState_CalculateMoles_Ideal(float pressureKPa, float volumeCubicM, float
 float GasState_CalculatePressure_Ideal(float moles, float volumeCubicM, float temperatureK);
 float GasState_CalculateMoles_Real(float pressureKPa, float volumeCubicM, float temperatureK, float compressibility);
 float GasState_CalculatePressure_Real(float moles, float volumeCubicM, float temperatureK, float compressibility);
+
+float Compressibility_InitTable(void);
+float Compressibility_GetFromLookup(float pressureKPa, float temperatureK);
+float Compressibility_GetFromPolynomial(float pressureKPa, float temperatureK);
+float Compressibility_Get(float pressureKPa, float temperatureK, Compress_Calc_Mode_t mode);
+
+float GasState_CalculateMoles_Real_Dynamic(float pressureKPa, float volumeCubicM, float temperatureK);
+float GasState_CalculatePressure_Real_Dynamic(float moles, float volumeCubicM, float temperatureK);
+float Compressibility_GetCO2Default(float pressureKPa);
+
+extern Compressibility_Table_Entry_t g_CO2_Compressibility_Table[COMPRESSIBILITY_TABLE_SIZE];
+extern Compress_Calc_Mode_t g_Compressibility_Mode;
 
 float GasState_MolesToGrams(float moles, float molarMass);
 float GasState_GramsToMoles(float grams, float molarMass);
