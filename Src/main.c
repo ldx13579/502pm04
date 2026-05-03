@@ -9,11 +9,20 @@
 #include "control.h"
 #include "eeprom.h"
 #include "hmi_display.h"
+#include "esp8266.h"
+#include "weather_api.h"
+#include "precharge.h"
+#include "co2_distribution.h"
+#include "fan_control.h"
 
 #define TASK_SENSOR_INTERVAL      1000
 #define TASK_CONTROL_INTERVAL     500
 #define TASK_DISPLAY_INTERVAL     200
 #define TASK_RTC_INTERVAL         1000
+#define TASK_WEATHER_INTERVAL     3600000
+#define TASK_DISTRIBUTION_INTERVAL 2000
+#define TASK_PRECHARGE_INTERVAL   60000
+#define TASK_FAN_INTERVAL         5000
 
 #define CO2_CALIBRATION_INTERVAL  30000
 #define GREENHOUSE_VOLUME         100.0f
@@ -23,6 +32,10 @@ static uint32_t sensorTimer = 0;
 static uint32_t controlTimer = 0;
 static uint32_t displayTimer = 0;
 static uint32_t rtcTimer = 0;
+static uint32_t weatherTimer = 0;
+static uint32_t distributionTimer = 0;
+static uint32_t prechargeTimer = 0;
+static uint32_t fanTimer = 0;
 
 static uint8_t firstSensorRead = 1;
 static uint16_t co2AtValveOpen = 0;
@@ -566,6 +579,11 @@ static void System_Init(void)
     g_PlantAbsorptionRate = 0.0f;
     g_PlantAbsorptionStartTime = 0;
     
+    weatherTimer = 0;
+    distributionTimer = 0;
+    prechargeTimer = 0;
+    fanTimer = 0;
+    
     I2C_Init(&BH1750_I2C);
     I2C_Init(&EEPROM_I2C);
     
@@ -580,6 +598,11 @@ static void System_Init(void)
     EEPROM_LoadTotalAmount(&g_SystemStatus.totalReleaseAmount);
     
     RTC_ValidateAndFix();
+    
+    Weather_Init();
+    Precharge_Init();
+    CO2_Distribution_Init();
+    Fan_Control_Init();
     
     HMI_Init();
     Delay_ms(100);
@@ -632,6 +655,35 @@ int main(void)
         {
             rtcTimer = uwTick;
             Check_Hourly_Log();
+        }
+        
+        if (uwTick - distributionTimer >= TASK_DISTRIBUTION_INTERVAL)
+        {
+            distributionTimer = uwTick;
+            CO2_Distribution_UpdateFromMain(g_SystemStatus.co2Concentration);
+            CO2_Distribution_Process();
+        }
+        
+        if (uwTick - fanTimer >= TASK_FAN_INTERVAL)
+        {
+            fanTimer = uwTick;
+            Fan_Control_EvaluateDistribution(&g_CO2_Distribution_Handle);
+            Fan_Control_Process();
+        }
+        
+        if (uwTick - prechargeTimer >= TASK_PRECHARGE_INTERVAL)
+        {
+            prechargeTimer = uwTick;
+            Precharge_Process();
+        }
+        
+        if (uwTick - weatherTimer >= TASK_WEATHER_INTERVAL)
+        {
+            weatherTimer = uwTick;
+            if (Weather_IsDataValid())
+            {
+                Precharge_EvaluateSchedule(&g_Weather_Handle.forecast[0]);
+            }
         }
     }
 }
