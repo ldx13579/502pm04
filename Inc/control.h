@@ -8,9 +8,14 @@ extern "C" {
 #include "stm32f10x.h"
 #include "config.h"
 
-#define WINDOW_MOVE_TIME_MS       5000
-#define VALVE_MIN_OPEN_INTERVAL   30000
-#define VALVE_MIN_CLOSE_INTERVAL  10000
+#define WINDOW_MOVE_TIME_MS           5000
+#define WINDOW_MAX_MOVE_TIME_MS       15000
+#define WINDOW_STALL_CHECK_INTERVAL   500
+#define WINDOW_STALL_TIMEOUT_COUNT    5
+
+#define VALVE_MIN_OPEN_INTERVAL       30000
+#define VALVE_MIN_CLOSE_INTERVAL      10000
+#define VALVE_CALIBRATION_INTERVAL    30000
 
 typedef enum {
     VALVE_STATE_CLOSED = 0,
@@ -34,6 +39,16 @@ typedef struct {
     uint8_t emergencyStop;
     uint32_t co2ReleaseStartTime;
     uint32_t co2TotalOpenTime;
+    
+    uint8_t windowStallCount;
+    uint32_t windowLastStallCheckTime;
+    WindowPosition_t windowLastPosCheck;
+    uint8_t windowInFault;
+    WindowFault_t windowFaultType;
+    
+    uint32_t valveValidStartTime;
+    uint32_t valveValidTotalTime;
+    uint8_t isValveOpenValid;
 } ControlStatus_t;
 
 extern ControlStatus_t g_ControlStatus;
@@ -53,6 +68,15 @@ void Control_Process(void);
 
 uint32_t Control_Get_CO2_Release_Time(void);
 void Control_Reset_CO2_Release_Time(void);
+
+void Control_Window_ClearFault(void);
+uint8_t Control_Window_HasFault(void);
+WindowFault_t Control_Window_GetFaultType(void);
+
+uint32_t Control_Get_Valid_Release_Time(void);
+void Control_Reset_Valid_Release_Time(void);
+uint8_t Control_Is_Night_Mode(void);
+void Control_Update_Night_Mode(float lightLux);
 
 #ifdef __cplusplus
 }

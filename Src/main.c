@@ -13,17 +13,20 @@
 #define TASK_SENSOR_INTERVAL      1000
 #define TASK_CONTROL_INTERVAL     500
 #define TASK_DISPLAY_INTERVAL     200
-#define TASK_HOUR_CHECK_INTERVAL  60000
+#define TASK_RTC_INTERVAL         1000
 
-#define VALVE_FLOW_RATE           10
-#define HOUR_IN_MS                3600000
+#define CO2_CALIBRATION_INTERVAL  30000
+#define GREENHOUSE_VOLUME         100.0f
+#define CO2_RELEASE_FACTOR        0.001f
 
 static uint32_t sensorTimer = 0;
 static uint32_t controlTimer = 0;
 static uint32_t displayTimer = 0;
-static uint32_t hourCheckTimer = 0;
-static uint32_t currentHour = 0;
-static uint8_t lastHour = 0xFF;
+static uint32_t rtcTimer = 0;
+
+static uint8_t firstSensorRead = 1;
+static uint16_t co2AtValveOpen = 0;
+static uint32_t co2HistoryIndex = 0;
 
 static DHT22_Data_t dhtData;
 static MH_Z19_Data_t mhzData;
@@ -64,6 +67,7 @@ static void RCC_Configuration(void)
     }
     
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_AFIO, ENABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_PWR | RCC_APB1Periph_BKP, ENABLE);
 }
 
 static void SysTick_Configuration(void)
@@ -74,6 +78,207 @@ static void SysTick_Configuration(void)
     }
     
     NVIC_SetPriority(SysTick_IRQn, 0);
+}
+
+static void RTC_Configuration(void)
+{
+    NVIC_InitTypeDef NVIC_InitStructure;
+    
+    PWR_BackupAccessCmd(ENABLE);
+    
+    if (RCC_GetFlagStatus(RCC_FLAG_LSERDY) == RESET)
+    {
+        RCC_LSEConfig(RCC_LSE_ON);
+        while (RCC_GetFlagStatus(RCC_FLAG_LSERDY) == RESET);
+    }
+    
+    RCC_RTCCLKConfig(RCC_RTCCLKSource_LSE);
+    RCC_RTCCLKCmd(ENABLE);
+    
+    RTC_WaitForSynchro();
+    RTC_WaitForLastTask();
+    
+    RTC_SetPrescaler(32767);
+    RTC_WaitForLastTask();
+    
+    if (BKP_ReadBackupRegister(BKP_DR1) != 0xA5A5)
+    {
+        RTC_SetCounter(0);
+        RTC_WaitForLastTask();
+        
+        BKP_WriteBackupRegister(BKP_DR1, 0xA5A5);
+    }
+    
+    NVIC_InitStructure.NVIC_IRQChannel = RTC_IRQn;
+    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 3;
+    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
+    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&NVIC_InitStructure);
+    
+    RTC_ITConfig(RTC_IT_SEC, ENABLE);
+    RTC_WaitForLastTask();
+}
+
+void RTC_GetDateTime(DateTime_t* datetime)
+{
+    uint32_t counter;
+    uint32_t days, hours, minutes, seconds;
+    uint32_t year = 2024, month = 1, day = 1;
+    uint32_t remaining_days;
+    const uint8_t month_days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    uint8_t i;
+    
+    counter = RTC_GetCounter();
+    
+    days = counter / 86400;
+    remaining_days = counter % 86400;
+    hours = remaining_days / 3600;
+    remaining_days = remaining_days % 3600;
+    minutes = remaining_days / 60;
+    seconds = remaining_days % 60;
+    
+    while (days >= 365)
+    {
+        if ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0))
+        {
+            if (days >= 366)
+            {
+                days -= 366;
+                year++;
+            }
+            else
+                break;
+        }
+        else
+        {
+            days -= 365;
+            year++;
+        }
+    }
+    
+    for (i = 0; i < 12; i++)
+    {
+        uint8_t md = month_days[i];
+        if (i == 1 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)))
+            md = 29;
+            
+        if (days < md)
+        {
+            month = i + 1;
+            day = days + 1;
+            break;
+        }
+        days -= md;
+    }
+    
+    datetime->year = (uint16_t)year;
+    datetime->month = (uint8_t)month;
+    datetime->day = (uint8_t)day;
+    datetime->hour = (uint8_t)hours;
+    datetime->minute = (uint8_t)minutes;
+    datetime->second = (uint8_t)seconds;
+    
+    uint32_t total_days = counter / 86400;
+    datetime->weekDay = (uint8_t)((total_days + 5) % 7);
+}
+
+void RTC_SetDateTime(DateTime_t* datetime)
+{
+    uint32_t days = 0;
+    uint32_t seconds;
+    uint16_t y;
+    uint8_t m;
+    const uint8_t month_days[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    
+    for (y = 2024; y < datetime->year; y++)
+    {
+        if ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0))
+            days += 366;
+        else
+            days += 365;
+    }
+    
+    for (m = 0; m < datetime->month - 1; m++)
+    {
+        uint8_t md = month_days[m];
+        if (m == 1 && ((datetime->year % 4 == 0 && datetime->year % 100 != 0) || (datetime->year % 400 == 0)))
+            md = 29;
+        days += md;
+    }
+    
+    days += datetime->day - 1;
+    
+    seconds = days * 86400 + datetime->hour * 3600 + datetime->minute * 60 + datetime->second;
+    
+    PWR_BackupAccessCmd(ENABLE);
+    RTC_WaitForLastTask();
+    RTC_SetCounter(seconds);
+    RTC_WaitForLastTask();
+}
+
+static void Update_CO2_History(void)
+{
+    g_SystemStatus.co2History[co2HistoryIndex].co2Value = g_SystemStatus.co2Concentration;
+    g_SystemStatus.co2History[co2HistoryIndex].timestamp = uwTick;
+    
+    co2HistoryIndex = (co2HistoryIndex + 1) % CO2_HISTORY_COUNT;
+    g_SystemStatus.co2HistoryIndex = (uint8_t)co2HistoryIndex;
+}
+
+static float Calculate_CO2_Rate_Of_Change(void)
+{
+    uint8_t currentIdx;
+    uint8_t oldestIdx;
+    uint32_t timeDiff;
+    int16_t co2Diff;
+    float rate;
+    
+    currentIdx = (co2HistoryIndex - 1 + CO2_HISTORY_COUNT) % CO2_HISTORY_COUNT;
+    oldestIdx = co2HistoryIndex;
+    
+    if (g_SystemStatus.co2History[oldestIdx].timestamp == 0)
+    {
+        return 0.0f;
+    }
+    
+    timeDiff = g_SystemStatus.co2History[currentIdx].timestamp - g_SystemStatus.co2History[oldestIdx].timestamp;
+    co2Diff = (int16_t)g_SystemStatus.co2History[currentIdx].co2Value - (int16_t)g_SystemStatus.co2History[oldestIdx].co2Value;
+    
+    if (timeDiff > 0)
+    {
+        rate = (float)co2Diff / (float)timeDiff * 1000.0f;
+    }
+    else
+    {
+        rate = 0.0f;
+    }
+    
+    g_SystemStatus.co2RateOfChange = rate;
+    return rate;
+}
+
+static uint32_t Calculate_Actual_Release_Amount(void)
+{
+    float rate = Calculate_CO2_Rate_Of_Change();
+    uint32_t releaseAmount = 0;
+    
+    if (g_SystemStatus.isValveOpen && co2AtValveOpen > 0)
+    {
+        int16_t co2Increase = (int16_t)g_SystemStatus.co2Concentration - (int16_t)co2AtValveOpen;
+        
+        if (co2Increase > 0)
+        {
+            releaseAmount = (uint32_t)((float)co2Increase * CO2_RELEASE_FACTOR * GREENHOUSE_VOLUME);
+        }
+    }
+    
+    g_SystemStatus.actualReleaseAmount = releaseAmount;
+    return releaseAmount;
+}
+
+static void Start_CO2_Measurement(void)
+{
+    co2AtValveOpen = g_SystemStatus.co2Concentration;
 }
 
 static void Read_Sensors(void)
@@ -87,6 +292,8 @@ static void Read_Sensors(void)
         g_SystemStatus.lightLux = lux;
     }
     
+    Control_Update_Night_Mode(g_SystemStatus.lightLux);
+    
     ret = DHT22_Read(&dhtData);
     if (ret == 0)
     {
@@ -97,7 +304,14 @@ static void Read_Sensors(void)
     ret = MH_Z19_Read(&mhzData);
     if (ret == 0)
     {
+        if (firstSensorRead)
+        {
+            firstSensorRead = 0;
+        }
+        
         g_SystemStatus.co2Concentration = mhzData.co2;
+        Update_CO2_History();
+        Calculate_Actual_Release_Amount();
     }
 }
 
@@ -113,9 +327,16 @@ static void Calculate_CO2_Target(void)
 
 static void Update_Control(void)
 {
+    uint8_t wasOpen = g_SystemStatus.isValveOpen;
+    
     Control_Process();
     
     Control_CO2_Update(g_SystemStatus.co2Concentration, g_SystemStatus.co2Target);
+    
+    if (!wasOpen && g_SystemStatus.isValveOpen)
+    {
+        Start_CO2_Measurement();
+    }
     
     Control_Window_Update(g_SystemStatus.temperature, g_SystemStatus.humidity);
 }
@@ -124,9 +345,20 @@ static void Calculate_Efficiency(void)
 {
     uint16_t co2_released = 0;
     uint16_t co2_consumed = 0;
+    uint32_t actual_release;
     
-    uint32_t release_time = Control_Get_CO2_Release_Time();
-    co2_released = (uint16_t)((release_time / 1000) * VALVE_FLOW_RATE);
+    actual_release = Calculate_Actual_Release_Amount();
+    
+    uint32_t valid_release_time = Control_Get_Valid_Release_Time();
+    
+    if (actual_release > 0)
+    {
+        co2_released = (uint16_t)actual_release;
+    }
+    else if (valid_release_time > 0)
+    {
+        co2_released = (uint16_t)((valid_release_time / 1000) * 10);
+    }
     
     if (g_SystemStatus.co2LastHour > 0)
     {
@@ -141,47 +373,64 @@ static void Calculate_Efficiency(void)
 
 static void Check_Hourly_Log(void)
 {
-    RTC_TimeTypeDef RTC_TimeStructure;
+    DateTime_t currentTime;
     
-    currentHour = (uwTick / HOUR_IN_MS) % 24;
+    RTC_GetDateTime(&currentTime);
     
-    if (lastHour != currentHour)
+    g_SystemStatus.currentTime = currentTime;
+    
+    if (g_SystemStatus.lastLogHour != currentTime.hour)
     {
-        if (lastHour != 0xFF)
+        if (g_SystemStatus.lastLogHour != 0xFF)
         {
             uint32_t hour_release = 0;
             float hour_efficiency = g_SystemStatus.efficiency;
             
-            uint32_t release_time = Control_Get_CO2_Release_Time();
-            hour_release = (release_time / 1000) * VALVE_FLOW_RATE;
+            uint32_t actual_release = Calculate_Actual_Release_Amount();
+            uint32_t valid_release_time = Control_Get_Valid_Release_Time();
+            
+            if (actual_release > 0)
+            {
+                hour_release = actual_release;
+            }
+            else
+            {
+                hour_release = (valid_release_time / 1000) * 10;
+            }
             
             g_SystemStatus.dailyReleaseAmount += hour_release;
             
-            EEPROM_SaveHourlyLog((uint8_t)lastHour, hour_release, hour_efficiency);
+            EEPROM_SaveHourlyLog(g_SystemStatus.lastLogHour, hour_release, hour_efficiency);
             
+            Control_Reset_Valid_Release_Time();
             Control_Reset_CO2_Release_Time();
         }
         
-        lastHour = (uint8_t)currentHour;
+        g_SystemStatus.lastLogHour = currentTime.hour;
         g_SystemStatus.co2LastHour = g_SystemStatus.co2Concentration;
     }
     
-    if (currentHour == 0 && lastHour == 23)
+    if (g_SystemStatus.lastLogDay != currentTime.day)
     {
-        DailyLog_t dailyLog;
+        if (g_SystemStatus.lastLogDay != 0xFF)
+        {
+            DailyLog_t dailyLog;
+            
+            dailyLog.day = g_SystemStatus.lastLogDay;
+            dailyLog.month = g_SystemStatus.currentTime.month;
+            dailyLog.year = g_SystemStatus.currentTime.year;
+            dailyLog.totalRelease = g_SystemStatus.dailyReleaseAmount;
+            dailyLog.avgEfficiency = g_SystemStatus.efficiency;
+            
+            EEPROM_SaveDailyLog(0, &dailyLog);
+            
+            g_SystemStatus.totalReleaseAmount += g_SystemStatus.dailyReleaseAmount;
+            EEPROM_SaveTotalAmount(g_SystemStatus.totalReleaseAmount);
+            
+            g_SystemStatus.dailyReleaseAmount = 0;
+        }
         
-        dailyLog.day = 1;
-        dailyLog.month = 1;
-        dailyLog.year = 2024;
-        dailyLog.totalRelease = g_SystemStatus.dailyReleaseAmount;
-        dailyLog.avgEfficiency = g_SystemStatus.efficiency;
-        
-        EEPROM_SaveDailyLog(0, &dailyLog);
-        
-        g_SystemStatus.totalReleaseAmount += g_SystemStatus.dailyReleaseAmount;
-        EEPROM_SaveTotalAmount(g_SystemStatus.totalReleaseAmount);
-        
-        g_SystemStatus.dailyReleaseAmount = 0;
+        g_SystemStatus.lastLogDay = currentTime.day;
     }
 }
 
@@ -195,10 +444,19 @@ static void System_Init(void)
     RCC_Configuration();
     NVIC_Configuration();
     SysTick_Configuration();
+    RTC_Configuration();
     
     GPIO_Configuration();
     
     SystemConfig_Init();
+    
+    g_SystemStatus.lastLogHour = 0xFF;
+    g_SystemStatus.lastLogDay = 0xFF;
+    g_SystemStatus.isNightMode = 0;
+    g_SystemStatus.windowFault = WINDOW_FAULT_NONE;
+    co2HistoryIndex = 0;
+    firstSensorRead = 1;
+    co2AtValveOpen = 0;
     
     I2C_Init(&BH1750_I2C);
     I2C_Init(&EEPROM_I2C);
@@ -260,11 +518,19 @@ int main(void)
                 GPIO_SetBits(LED_STATUS_PORT, LED_STATUS_PIN);
         }
         
-        if (uwTick - hourCheckTimer >= TASK_HOUR_CHECK_INTERVAL)
+        if (uwTick - rtcTimer >= TASK_RTC_INTERVAL)
         {
-            hourCheckTimer = uwTick;
+            rtcTimer = uwTick;
             Check_Hourly_Log();
         }
+    }
+}
+
+void RTC_IRQHandler(void)
+{
+    if (RTC_GetITStatus(RTC_IT_SEC) != RESET)
+    {
+        RTC_ClearITPendingBit(RTC_IT_SEC);
     }
 }
 

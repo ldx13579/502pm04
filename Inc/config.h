@@ -7,8 +7,14 @@ extern "C" {
 
 #include "stm32f10x.h"
 
-#define FIRMWARE_VERSION        "V1.0.0"
-#define FIRMWARE_DATE           "2024-05-02"
+#define FIRMWARE_VERSION        "V2.0.0"
+#define FIRMWARE_DATE           "2024-05-03"
+
+#define NIGHT_MODE_LIGHT_THRESHOLD   50.0f
+#define CO2_HISTORY_COUNT             10
+#define WINDOW_MAX_MOVE_TIME_MS       15000
+#define WINDOW_STALL_CURRENT_THRESHOLD  3000
+#define WINDOW_STALL_CHECK_INTERVAL_MS  500
 
 typedef enum {
     CROP_TOMATO = 0,
@@ -25,6 +31,28 @@ typedef enum {
     WINDOW_75_OPEN,
     WINDOW_FULL_OPEN
 } WindowPosition_t;
+
+typedef enum {
+    WINDOW_FAULT_NONE = 0,
+    WINDOW_FAULT_STALL,
+    WINDOW_FAULT_TIMEOUT,
+    WINDOW_FAULT_UNKNOWN
+} WindowFault_t;
+
+typedef struct {
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t second;
+    uint8_t day;
+    uint8_t month;
+    uint16_t year;
+    uint8_t weekDay;
+} DateTime_t;
+
+typedef struct {
+    uint16_t co2Value;
+    uint32_t timestamp;
+} CO2History_t;
 
 typedef struct {
     CropType_t cropType;
@@ -54,6 +82,22 @@ typedef struct {
     uint8_t systemMode;
     uint16_t co2LastHour;
     uint32_t lastUpdateTime;
+    
+    DateTime_t currentTime;
+    uint8_t lastLogHour;
+    uint8_t lastLogDay;
+    
+    WindowFault_t windowFault;
+    uint8_t windowFaultCode;
+    
+    CO2History_t co2History[CO2_HISTORY_COUNT];
+    uint8_t co2HistoryIndex;
+    float co2RateOfChange;
+    uint32_t actualReleaseAmount;
+    
+    uint8_t isNightMode;
+    uint32_t valveValidOpenTime;
+    uint32_t valveLastValidCloseTime;
 } SystemStatus_t;
 
 extern SystemConfig_t g_SystemConfig;

@@ -6,6 +6,9 @@ ControlStatus_t g_ControlStatus;
 static WindowPosition_t g_CurrentWindowPos = WINDOW_FULL_CLOSED;
 extern uint32_t uwTick;
 
+static void Control_Process_Window_Stall(void);
+static void Control_Process_Window_Timeout(void);
+
 void Control_Init(void)
 {
     g_ControlStatus.valveState = VALVE_STATE_CLOSED;
@@ -17,6 +20,17 @@ void Control_Init(void)
     g_ControlStatus.emergencyStop = 0;
     g_ControlStatus.co2ReleaseStartTime = 0;
     g_ControlStatus.co2TotalOpenTime = 0;
+    
+    g_ControlStatus.windowStallCount = 0;
+    g_ControlStatus.windowLastStallCheckTime = 0;
+    g_ControlStatus.windowLastPosCheck = WINDOW_FULL_CLOSED;
+    g_ControlStatus.windowInFault = 0;
+    g_ControlStatus.windowFaultType = WINDOW_FAULT_NONE;
+    
+    g_ControlStatus.valveValidStartTime = 0;
+    g_ControlStatus.valveValidTotalTime = 0;
+    g_ControlStatus.isValveOpenValid = 0;
+    
     g_CurrentWindowPos = WINDOW_FULL_CLOSED;
     
     GPIO_ResetBits(RELAY_VALVE_PORT, RELAY_VALVE_PIN);
@@ -24,9 +38,31 @@ void Control_Init(void)
     GPIO_ResetBits(MOTOR_ROLLING_DOWN_PORT, MOTOR_ROLLING_DOWN_PIN);
 }
 
+uint8_t Control_Is_Night_Mode(void)
+{
+    return g_SystemStatus.isNightMode;
+}
+
+void Control_Update_Night_Mode(float lightLux)
+{
+    if (lightLux < NIGHT_MODE_LIGHT_THRESHOLD)
+    {
+        g_SystemStatus.isNightMode = 1;
+    }
+    else
+    {
+        g_SystemStatus.isNightMode = 0;
+    }
+}
+
 void Control_Valve_Open(void)
 {
     if (g_ControlStatus.emergencyStop) return;
+    
+    if (Control_Is_Night_Mode())
+    {
+        return;
+    }
     
     if (g_ControlStatus.valveState == VALVE_STATE_CLOSED)
     {
@@ -35,6 +71,12 @@ void Control_Valve_Open(void)
         g_ControlStatus.valveLastOpenTime = uwTick;
         g_ControlStatus.co2ReleaseStartTime = uwTick;
         g_SystemStatus.isValveOpen = 1;
+        
+        if (!Control_Is_Night_Mode())
+        {
+            g_ControlStatus.isValveOpenValid = 1;
+            g_ControlStatus.valveValidStartTime = uwTick;
+        }
     }
 }
 
@@ -47,6 +89,13 @@ void Control_Valve_Close(void)
             g_ControlStatus.co2TotalOpenTime += (uwTick - g_ControlStatus.co2ReleaseStartTime);
             g_ControlStatus.co2ReleaseStartTime = 0;
         }
+        
+        if (g_ControlStatus.isValveOpenValid && g_ControlStatus.valveValidStartTime > 0)
+        {
+            g_ControlStatus.valveValidTotalTime += (uwTick - g_ControlStatus.valveValidStartTime);
+            g_ControlStatus.valveValidStartTime = 0;
+        }
+        g_ControlStatus.isValveOpenValid = 0;
         
         GPIO_ResetBits(RELAY_VALVE_PORT, RELAY_VALVE_PIN);
         g_ControlStatus.valveState = VALVE_STATE_CLOSED;
@@ -73,6 +122,7 @@ static uint8_t Window_NeedMoveDown(WindowPosition_t current, WindowPosition_t ta
 void Control_Window_MoveTo(WindowPosition_t targetPos)
 {
     if (g_ControlStatus.emergencyStop) return;
+    if (g_ControlStatus.windowInFault) return;
     if (targetPos > WINDOW_FULL_OPEN) targetPos = WINDOW_FULL_OPEN;
     
     if (g_ControlStatus.windowState != WINDOW_STATE_IDLE)
@@ -87,6 +137,9 @@ void Control_Window_MoveTo(WindowPosition_t targetPos)
     
     g_ControlStatus.targetWindowPos = targetPos;
     g_ControlStatus.windowMoveStartTime = uwTick;
+    g_ControlStatus.windowLastStallCheckTime = uwTick;
+    g_ControlStatus.windowLastPosCheck = g_CurrentWindowPos;
+    g_ControlStatus.windowStallCount = 0;
     
     if (Window_NeedMoveUp(g_CurrentWindowPos, targetPos))
     {
@@ -137,12 +190,76 @@ WindowPosition_t Control_Window_GetCurrentPos(void)
     return g_CurrentWindowPos;
 }
 
+void Control_Window_ClearFault(void)
+{
+    g_ControlStatus.windowInFault = 0;
+    g_ControlStatus.windowFaultType = WINDOW_FAULT_NONE;
+    g_ControlStatus.windowStallCount = 0;
+    g_SystemStatus.windowFault = WINDOW_FAULT_NONE;
+}
+
+uint8_t Control_Window_HasFault(void)
+{
+    return g_ControlStatus.windowInFault;
+}
+
+WindowFault_t Control_Window_GetFaultType(void)
+{
+    return g_ControlStatus.windowFaultType;
+}
+
+static void Control_Trigger_Window_Fault(WindowFault_t faultType)
+{
+    Control_Window_Stop();
+    g_ControlStatus.windowInFault = 1;
+    g_ControlStatus.windowFaultType = faultType;
+    g_SystemStatus.windowFault = faultType;
+}
+
+static void Control_Process_Window_Stall(void)
+{
+    uint32_t currentTime = uwTick;
+    
+    if (currentTime - g_ControlStatus.windowLastStallCheckTime >= WINDOW_STALL_CHECK_INTERVAL)
+    {
+        uint32_t elapsedTime = currentTime - g_ControlStatus.windowLastStallCheckTime;
+        uint8_t expectedSteps = (uint8_t)((elapsedTime * 4) / WINDOW_MOVE_TIME_MS);
+        
+        if (expectedSteps > 0)
+        {
+            g_ControlStatus.windowStallCount++;
+            
+            if (g_ControlStatus.windowStallCount >= WINDOW_STALL_TIMEOUT_COUNT)
+            {
+                Control_Trigger_Window_Fault(WINDOW_FAULT_STALL);
+            }
+        }
+        else
+        {
+            g_ControlStatus.windowStallCount = 0;
+        }
+        
+        g_ControlStatus.windowLastStallCheckTime = currentTime;
+    }
+}
+
+static void Control_Process_Window_Timeout(void)
+{
+    uint32_t currentTime = uwTick;
+    uint32_t moveTime = currentTime - g_ControlStatus.windowMoveStartTime;
+    
+    if (moveTime > WINDOW_MAX_MOVE_TIME_MS)
+    {
+        Control_Trigger_Window_Fault(WINDOW_FAULT_TIMEOUT);
+    }
+}
+
 void Control_CO2_Update(uint16_t co2_current, uint16_t co2_target)
 {
     uint32_t currentTime = uwTick;
     int16_t diff = (int16_t)co2_target - (int16_t)co2_current;
     
-    if (g_SystemStatus.lightLux < 50.0f)
+    if (Control_Is_Night_Mode())
     {
         Control_Valve_Close();
         return;
@@ -153,6 +270,15 @@ void Control_CO2_Update(uint16_t co2_current, uint16_t co2_target)
     {
         Control_Valve_Close();
         return;
+    }
+    
+    if (g_SystemStatus.windowPos != WINDOW_FULL_CLOSED)
+    {
+        if (g_SystemStatus.temperature > (float)(g_SystemConfig.tempThresholdLow / 10.0f))
+        {
+            Control_Valve_Close();
+            return;
+        }
     }
     
     switch (g_ControlStatus.valveState)
@@ -193,6 +319,11 @@ void Control_Window_Update(float temperature, float humidity)
     float tempLow = (float)g_SystemConfig.tempThresholdLow / 10.0f;
     float humHigh = (float)g_SystemConfig.humidityThresholdHigh;
     
+    if (g_ControlStatus.windowInFault)
+    {
+        return;
+    }
+    
     if (temperature > tempHigh + 3.0f)
     {
         targetPos = WINDOW_FULL_OPEN;
@@ -225,10 +356,30 @@ void Control_Window_Update(float temperature, float humidity)
 
 void Control_Process(void)
 {
+    if (Control_Is_Night_Mode() && g_ControlStatus.isValveOpenValid)
+    {
+        if (g_ControlStatus.valveValidStartTime > 0)
+        {
+            g_ControlStatus.valveValidTotalTime += (uwTick - g_ControlStatus.valveValidStartTime);
+            g_ControlStatus.valveValidStartTime = 0;
+        }
+        g_ControlStatus.isValveOpenValid = 0;
+    }
+    else if (!Control_Is_Night_Mode() && g_ControlStatus.valveState == VALVE_STATE_OPEN)
+    {
+        if (!g_ControlStatus.isValveOpenValid)
+        {
+            g_ControlStatus.isValveOpenValid = 1;
+            g_ControlStatus.valveValidStartTime = uwTick;
+        }
+    }
+    
     if (g_ControlStatus.windowState != WINDOW_STATE_IDLE)
     {
         uint32_t currentTime = uwTick;
         uint32_t moveTime = currentTime - g_ControlStatus.windowMoveStartTime;
+        
+        Control_Process_Window_Timeout();
         
         if (g_ControlStatus.windowState == WINDOW_STATE_MOVING_UP)
         {
@@ -237,7 +388,9 @@ void Control_Process(void)
                 uint8_t neededSteps = g_ControlStatus.targetWindowPos - g_CurrentWindowPos;
                 uint32_t neededTime = (uint32_t)neededSteps * WINDOW_MOVE_TIME_MS / 4;
                 
-                if (moveTime >= neededTime)
+                Control_Process_Window_Stall();
+                
+                if (moveTime >= neededTime && !g_ControlStatus.windowInFault)
                 {
                     g_CurrentWindowPos = g_ControlStatus.targetWindowPos;
                     Control_Window_Stop();
@@ -255,7 +408,9 @@ void Control_Process(void)
                 uint8_t neededSteps = g_CurrentWindowPos - g_ControlStatus.targetWindowPos;
                 uint32_t neededTime = (uint32_t)neededSteps * WINDOW_MOVE_TIME_MS / 4;
                 
-                if (moveTime >= neededTime)
+                Control_Process_Window_Stall();
+                
+                if (moveTime >= neededTime && !g_ControlStatus.windowInFault)
                 {
                     g_CurrentWindowPos = g_ControlStatus.targetWindowPos;
                     Control_Window_Stop();
@@ -287,5 +442,26 @@ void Control_Reset_CO2_Release_Time(void)
     if (g_ControlStatus.valveState == VALVE_STATE_OPEN)
     {
         g_ControlStatus.co2ReleaseStartTime = uwTick;
+    }
+}
+
+uint32_t Control_Get_Valid_Release_Time(void)
+{
+    uint32_t totalTime = g_ControlStatus.valveValidTotalTime;
+    
+    if (g_ControlStatus.isValveOpenValid && g_ControlStatus.valveValidStartTime > 0)
+    {
+        totalTime += (uwTick - g_ControlStatus.valveValidStartTime);
+    }
+    
+    return totalTime;
+}
+
+void Control_Reset_Valid_Release_Time(void)
+{
+    g_ControlStatus.valveValidTotalTime = 0;
+    if (g_ControlStatus.isValveOpenValid)
+    {
+        g_ControlStatus.valveValidStartTime = uwTick;
     }
 }
