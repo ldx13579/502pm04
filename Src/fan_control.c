@@ -477,3 +477,352 @@ void Fan_Control_HomeAll(void)
     
     g_Fan_Control_Handle.optimalAngle = FAN_ANGLE_DEFAULT;
 }
+
+static uint8_t g_pwmInitialized = 0;
+
+void Fan_PWM_Init(void)
+{
+    GPIO_InitTypeDef GPIO_InitStructure;
+    TIM_TimeBaseInitTypeDef TIM_TimeBaseStructure;
+    TIM_OCInitTypeDef TIM_OCInitStructure;
+    
+    if (g_pwmInitialized)
+    {
+        return;
+    }
+    
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
+    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_AFIO, ENABLE);
+    
+    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0 | GPIO_Pin_1;
+    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
+    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
+    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    
+    TIM_TimeBaseStructure.TIM_Period = PWM_TIM_PERIOD;
+    TIM_TimeBaseStructure.TIM_Prescaler = PWM_TIM_PRESCALER;
+    TIM_TimeBaseStructure.TIM_ClockDivision = 0;
+    TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_Up;
+    TIM_TimeBaseInit(TIM2, &TIM_TimeBaseStructure);
+    
+    TIM_OCInitStructure.TIM_OCMode = TIM_OCMode_PWM1;
+    TIM_OCInitStructure.TIM_OutputState = TIM_OutputState_Enable;
+    TIM_OCInitStructure.TIM_Pulse = PWM_DUTY_CYCLE_MIN;
+    TIM_OCInitStructure.TIM_OCPolarity = TIM_OCPolarity_High;
+    
+    TIM_OC1Init(TIM2, &TIM_OCInitStructure);
+    TIM_OC1PreloadConfig(TIM2, TIM_OCPreload_Enable);
+    
+    TIM_OC2Init(TIM2, &TIM_OCInitStructure);
+    TIM_OC2PreloadConfig(TIM2, TIM_OCPreload_Enable);
+    
+    TIM_Cmd(TIM2, ENABLE);
+    
+    g_pwmInitialized = 1;
+}
+
+void Fan_PWM_DeInit(void)
+{
+    if (!g_pwmInitialized)
+    {
+        return;
+    }
+    
+    TIM_Cmd(TIM2, DISABLE);
+    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, DISABLE);
+    
+    g_pwmInitialized = 0;
+}
+
+uint16_t Fan_PWM_AngleToDutyCycle(int16_t angle)
+{
+    float dutyCycle;
+    
+    if (angle < FAN_ANGLE_MIN)
+    {
+        angle = FAN_ANGLE_MIN;
+    }
+    if (angle > FAN_ANGLE_MAX)
+    {
+        angle = FAN_ANGLE_MAX;
+    }
+    
+    dutyCycle = PWM_DUTY_CYCLE_MIN + 
+                (float)(PWM_DUTY_CYCLE_MAX - PWM_DUTY_CYCLE_MIN) * 
+                (float)angle / (float)FAN_ANGLE_MAX;
+    
+    return (uint16_t)(dutyCycle + 0.5f);
+}
+
+int16_t Fan_PWM_DutyCycleToAngle(uint16_t dutyCycle)
+{
+    float angle;
+    
+    if (dutyCycle < PWM_DUTY_CYCLE_MIN)
+    {
+        dutyCycle = PWM_DUTY_CYCLE_MIN;
+    }
+    if (dutyCycle > PWM_DUTY_CYCLE_MAX)
+    {
+        dutyCycle = PWM_DUTY_CYCLE_MAX;
+    }
+    
+    angle = (float)(dutyCycle - PWM_DUTY_CYCLE_MIN) * 
+            (float)FAN_ANGLE_MAX / 
+            (float)(PWM_DUTY_CYCLE_MAX - PWM_DUTY_CYCLE_MIN);
+    
+    return (int16_t)(angle + 0.5f);
+}
+
+Fan_Status_t Fan_PWM_SetDutyCycle(uint8_t fanId, uint16_t dutyCycle)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return FAN_ERROR;
+    }
+    
+    if (!g_pwmInitialized)
+    {
+        Fan_PWM_Init();
+    }
+    
+    if (dutyCycle < PWM_DUTY_CYCLE_MIN)
+    {
+        dutyCycle = PWM_DUTY_CYCLE_MIN;
+    }
+    if (dutyCycle > PWM_DUTY_CYCLE_MAX)
+    {
+        dutyCycle = PWM_DUTY_CYCLE_MAX;
+    }
+    
+    g_Fan_Control_Handle.fans[fanId].pwmState.targetDutyCycle = dutyCycle;
+    g_Fan_Control_Handle.fans[fanId].pwmState.currentDutyCycle = dutyCycle;
+    
+    if (fanId == 0)
+    {
+        TIM_SetCompare1(TIM2, dutyCycle);
+    }
+    else if (fanId == 1)
+    {
+        TIM_SetCompare2(TIM2, dutyCycle);
+    }
+    
+    return FAN_OK;
+}
+
+Fan_Status_t Fan_PWM_SetAngle(uint8_t fanId, int16_t angle)
+{
+    uint16_t dutyCycle;
+    
+    if (fanId >= FAN_COUNT)
+    {
+        return FAN_ERROR;
+    }
+    
+    dutyCycle = Fan_PWM_AngleToDutyCycle(angle);
+    
+    return Fan_PWM_SetDutyCycle(fanId, dutyCycle);
+}
+
+Fan_Status_t Fan_PWM_StartMove(uint8_t fanId, int16_t targetAngle)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return FAN_ERROR;
+    }
+    
+    if (!g_Fan_Control_Handle.fans[fanId].enabled)
+    {
+        return FAN_ERROR;
+    }
+    
+    if (targetAngle < FAN_ANGLE_MIN)
+    {
+        targetAngle = FAN_ANGLE_MIN;
+    }
+    if (targetAngle > FAN_ANGLE_MAX)
+    {
+        targetAngle = FAN_ANGLE_MAX;
+    }
+    
+    g_Fan_Control_Handle.fans[fanId].pwmState.moveTargetAngle = targetAngle;
+    g_Fan_Control_Handle.fans[fanId].pwmState.isMoving = 1;
+    g_Fan_Control_Handle.fans[fanId].pwmState.positionReached = 0;
+    g_Fan_Control_Handle.fans[fanId].pwmState.moveStartTime = uwTick;
+    
+    Fan_PWM_SetAngle(fanId, targetAngle);
+    
+    g_Fan_Control_Handle.fans[fanId].targetAngle = targetAngle;
+    g_Fan_Control_Handle.fans[fanId].state = FAN_STATE_ROTATING;
+    
+    return FAN_OK;
+}
+
+Fan_Status_t Fan_PWM_StopMove(uint8_t fanId)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return FAN_ERROR;
+    }
+    
+    g_Fan_Control_Handle.fans[fanId].pwmState.isMoving = 0;
+    g_Fan_Control_Handle.fans[fanId].state = FAN_STATE_IDLE;
+    
+    return FAN_OK;
+}
+
+uint8_t Fan_PWM_IsMoving(uint8_t fanId)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return 0;
+    }
+    
+    return g_Fan_Control_Handle.fans[fanId].pwmState.isMoving;
+}
+
+uint8_t Fan_PWM_PositionReached(uint8_t fanId)
+{
+    int16_t angleDiff;
+    int16_t feedbackAngle;
+    
+    if (fanId >= FAN_COUNT)
+    {
+        return 1;
+    }
+    
+    if (!g_Fan_Control_Handle.fans[fanId].pwmState.isMoving)
+    {
+        return 1;
+    }
+    
+    if (uwTick - g_Fan_Control_Handle.fans[fanId].pwmState.moveStartTime > FAN_MOVE_TIMEOUT_MS)
+    {
+        g_Fan_Control_Handle.fans[fanId].pwmState.isMoving = 0;
+        g_Fan_Control_Handle.fans[fanId].state = FAN_STATE_ERROR;
+        return 1;
+    }
+    
+    if (g_Fan_Control_Handle.fans[fanId].pwmState.closedLoopEnabled &&
+        g_Fan_Control_Handle.fans[fanId].pwmState.feedbackMode != FEEDBACK_MODE_NONE)
+    {
+        feedbackAngle = Fan_Feedback_ReadAngle(fanId);
+        angleDiff = abs(feedbackAngle - g_Fan_Control_Handle.fans[fanId].pwmState.moveTargetAngle);
+        
+        if (angleDiff <= FAN_ANGLE_TOLERANCE)
+        {
+            g_Fan_Control_Handle.fans[fanId].pwmState.positionReached = 1;
+            g_Fan_Control_Handle.fans[fanId].pwmState.isMoving = 0;
+            g_Fan_Control_Handle.fans[fanId].currentAngle = feedbackAngle;
+            g_Fan_Control_Handle.fans[fanId].state = FAN_STATE_IDLE;
+            return 1;
+        }
+    }
+    else
+    {
+        g_Fan_Control_Handle.fans[fanId].currentAngle = 
+            g_Fan_Control_Handle.fans[fanId].pwmState.moveTargetAngle;
+        g_Fan_Control_Handle.fans[fanId].pwmState.positionReached = 1;
+        g_Fan_Control_Handle.fans[fanId].pwmState.isMoving = 0;
+        g_Fan_Control_Handle.fans[fanId].state = FAN_STATE_IDLE;
+        return 1;
+    }
+    
+    return g_Fan_Control_Handle.fans[fanId].pwmState.positionReached;
+}
+
+int16_t Fan_Feedback_ReadAngle(uint8_t fanId)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return 0;
+    }
+    
+    return g_Fan_Control_Handle.fans[fanId].pwmState.feedbackAngle;
+}
+
+uint16_t Fan_Feedback_ReadRaw(uint8_t fanId)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return 0;
+    }
+    
+    return (uint16_t)g_Fan_Control_Handle.fans[fanId].pwmState.feedbackRawValue;
+}
+
+uint8_t Fan_Feedback_Valid(uint8_t fanId)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return 0;
+    }
+    
+    return g_Fan_Control_Handle.fans[fanId].pwmState.feedbackValid;
+}
+
+void Fan_ClosedLoop_Update(uint8_t fanId)
+{
+    int16_t currentAngle;
+    int16_t targetAngle;
+    int16_t angleDiff;
+    uint16_t newDutyCycle;
+    
+    if (fanId >= FAN_COUNT)
+    {
+        return;
+    }
+    
+    if (!g_Fan_Control_Handle.fans[fanId].pwmState.closedLoopEnabled)
+    {
+        return;
+    }
+    
+    if (g_Fan_Control_Handle.fans[fanId].pwmState.feedbackMode == FEEDBACK_MODE_NONE)
+    {
+        return;
+    }
+    
+    currentAngle = Fan_Feedback_ReadAngle(fanId);
+    targetAngle = g_Fan_Control_Handle.fans[fanId].targetAngle;
+    angleDiff = targetAngle - currentAngle;
+    
+    if (abs(angleDiff) > FAN_ANGLE_TOLERANCE)
+    {
+        if (angleDiff > 0)
+        {
+            newDutyCycle = g_Fan_Control_Handle.fans[fanId].pwmState.currentDutyCycle + 10;
+        }
+        else
+        {
+            newDutyCycle = g_Fan_Control_Handle.fans[fanId].pwmState.currentDutyCycle - 10;
+        }
+        
+        Fan_PWM_SetDutyCycle(fanId, newDutyCycle);
+    }
+    else
+    {
+        g_Fan_Control_Handle.fans[fanId].pwmState.positionReached = 1;
+        g_Fan_Control_Handle.fans[fanId].pwmState.isMoving = 0;
+    }
+}
+
+void Fan_ClosedLoop_Enable(uint8_t fanId)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return;
+    }
+    
+    g_Fan_Control_Handle.fans[fanId].pwmState.closedLoopEnabled = 1;
+}
+
+void Fan_ClosedLoop_Disable(uint8_t fanId)
+{
+    if (fanId >= FAN_COUNT)
+    {
+        return;
+    }
+    
+    g_Fan_Control_Handle.fans[fanId].pwmState.closedLoopEnabled = 0;
+}

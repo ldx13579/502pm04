@@ -7,6 +7,7 @@ extern "C" {
 
 #include "stm32f10x.h"
 #include "co2_distribution.h"
+#include "config.h"
 
 #define FAN_COUNT                  2
 #define FAN_ANGLE_MIN              0
@@ -20,6 +21,54 @@ extern "C" {
 
 #define FAN_CYCLE_INTERVAL_MS      30000
 #define FAN_ADJUST_INTERVAL_MS     10000
+
+#define PWM_FAN0_PORT              GPIOA
+#define PWM_FAN0_PIN               GPIO_Pin_0
+#define PWM_FAN0_TIM               TIM2
+#define PWM_FAN0_TIM_CHANNEL       TIM_Channel_1
+
+#define PWM_FAN1_PORT              GPIOA
+#define PWM_FAN1_PIN               GPIO_Pin_1
+#define PWM_FAN1_TIM               TIM2
+#define PWM_FAN1_TIM_CHANNEL       TIM_Channel_2
+
+#define FEEDBACK_FAN0_PORT         GPIOB
+#define FEEDBACK_FAN0_PIN          GPIO_Pin_0
+#define FEEDBACK_FAN1_PORT         GPIOB
+#define FEEDBACK_FAN1_PIN          GPIO_Pin_1
+
+#define FAN_MOVE_TIMEOUT_MS        5000
+#define FAN_ANGLE_TOLERANCE        5
+
+typedef enum {
+    PWM_MODE_SERVO = 0,
+    PWM_MODE_STEPPER
+} PWM_Mode_t;
+
+typedef enum {
+    FEEDBACK_MODE_NONE = 0,
+    FEEDBACK_MODE_POTENTIOMETER,
+    FEEDBACK_MODE_ENCODER,
+    FEEDBACK_MODE_LIMIT_SWITCH
+} Feedback_Mode_t;
+
+typedef struct {
+    uint16_t currentDutyCycle;
+    uint16_t targetDutyCycle;
+    PWM_Mode_t pwmMode;
+    Feedback_Mode_t feedbackMode;
+    
+    int16_t feedbackRawValue;
+    int16_t feedbackAngle;
+    uint8_t feedbackValid;
+    
+    uint8_t isMoving;
+    uint32_t moveStartTime;
+    int16_t moveTargetAngle;
+    
+    uint8_t closedLoopEnabled;
+    uint8_t positionReached;
+} Fan_PWM_State_t;
 
 typedef enum {
     FAN_OK = 0,
@@ -66,6 +115,8 @@ typedef struct {
     int16_t cycleStartAngle;
     int16_t cycleEndAngle;
     uint8_t cycleDirection;
+    
+    Fan_PWM_State_t pwmState;
 } Fan_Unit_t;
 
 typedef struct {
@@ -131,6 +182,28 @@ Sensor_Location_t Fan_Control_GetDetectedDeadZone(void);
 
 void Fan_Control_ResetAll(void);
 void Fan_Control_HomeAll(void);
+
+void Fan_PWM_Init(void);
+void Fan_PWM_DeInit(void);
+
+uint16_t Fan_PWM_AngleToDutyCycle(int16_t angle);
+int16_t Fan_PWM_DutyCycleToAngle(uint16_t dutyCycle);
+
+Fan_Status_t Fan_PWM_SetDutyCycle(uint8_t fanId, uint16_t dutyCycle);
+Fan_Status_t Fan_PWM_SetAngle(uint8_t fanId, int16_t angle);
+
+Fan_Status_t Fan_PWM_StartMove(uint8_t fanId, int16_t targetAngle);
+Fan_Status_t Fan_PWM_StopMove(uint8_t fanId);
+uint8_t Fan_PWM_IsMoving(uint8_t fanId);
+uint8_t Fan_PWM_PositionReached(uint8_t fanId);
+
+int16_t Fan_Feedback_ReadAngle(uint8_t fanId);
+uint16_t Fan_Feedback_ReadRaw(uint8_t fanId);
+uint8_t Fan_Feedback_Valid(uint8_t fanId);
+
+void Fan_ClosedLoop_Update(uint8_t fanId);
+void Fan_ClosedLoop_Enable(uint8_t fanId);
+void Fan_ClosedLoop_Disable(uint8_t fanId);
 
 #ifdef __cplusplus
 }

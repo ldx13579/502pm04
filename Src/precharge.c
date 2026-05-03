@@ -465,3 +465,352 @@ uint8_t Precharge_GetRemainingTime(uint8_t currentHour)
     
     return 0;
 }
+
+static Storage_Calculation_t g_lastStorageCalculation;
+
+void GasState_Init(Gas_State_t* gasState)
+{
+    if (gasState == NULL)
+    {
+        return;
+    }
+    
+    memset(gasState, 0, sizeof(Gas_State_t));
+    gasState->compressibilityFactor = PRECHARGE_CO2_COMPRESSIBILITY;
+}
+
+float GasState_CalculateMoles_Ideal(float pressureKPa, float volumeCubicM, float temperatureK)
+{
+    float pressurePa;
+    float moles;
+    
+    if (pressureKPa <= 0.0f || volumeCubicM <= 0.0f || temperatureK <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    pressurePa = pressureKPa * KPA_TO_PA;
+    
+    moles = (pressurePa * volumeCubicM) / (GAS_CONSTANT_R * temperatureK);
+    
+    return moles;
+}
+
+float GasState_CalculatePressure_Ideal(float moles, float volumeCubicM, float temperatureK)
+{
+    float pressurePa;
+    float pressureKPa;
+    
+    if (moles <= 0.0f || volumeCubicM <= 0.0f || temperatureK <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    pressurePa = (moles * GAS_CONSTANT_R * temperatureK) / volumeCubicM;
+    
+    pressureKPa = pressurePa / KPA_TO_PA;
+    
+    return pressureKPa;
+}
+
+float GasState_CalculateMoles_Real(float pressureKPa, float volumeCubicM, float temperatureK, float compressibility)
+{
+    float idealMoles;
+    float realMoles;
+    
+    if (compressibility <= 0.0f)
+    {
+        compressibility = 1.0f;
+    }
+    
+    idealMoles = GasState_CalculateMoles_Ideal(pressureKPa, volumeCubicM, temperatureK);
+    
+    realMoles = idealMoles / compressibility;
+    
+    return realMoles;
+}
+
+float GasState_CalculatePressure_Real(float moles, float volumeCubicM, float temperatureK, float compressibility)
+{
+    float idealPressure;
+    float realPressure;
+    
+    if (compressibility <= 0.0f)
+    {
+        compressibility = 1.0f;
+    }
+    
+    idealPressure = GasState_CalculatePressure_Ideal(moles, volumeCubicM, temperatureK);
+    
+    realPressure = idealPressure * compressibility;
+    
+    return realPressure;
+}
+
+float GasState_MolesToGrams(float moles, float molarMass)
+{
+    if (molarMass <= 0.0f)
+    {
+        molarMass = CO2_MOLAR_MASS_G_PER_MOL;
+    }
+    
+    return moles * molarMass;
+}
+
+float GasState_GramsToMoles(float grams, float molarMass)
+{
+    if (molarMass <= 0.0f || grams <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    molarMass = CO2_MOLAR_MASS_G_PER_MOL;
+    
+    return grams / molarMass;
+}
+
+float GasState_PPMToMoles(float ppm, float totalVolumeCubicM, float temperatureK)
+{
+    float molFraction;
+    float totalMoles;
+    float gasMoles;
+    
+    if (ppm <= 0.0f || totalVolumeCubicM <= 0.0f || temperatureK <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    molFraction = ppm * PPM_TO_MOL_RATIO;
+    
+    totalMoles = GasState_CalculateMoles_Ideal(STANDARD_PRESSURE_KPA, totalVolumeCubicM, temperatureK);
+    
+    gasMoles = totalMoles * molFraction;
+    
+    return gasMoles;
+}
+
+float GasState_MolesToPPM(float moles, float totalVolumeCubicM, float temperatureK)
+{
+    float totalMoles;
+    float molFraction;
+    float ppm;
+    
+    if (moles <= 0.0f || totalVolumeCubicM <= 0.0f || temperatureK <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    totalMoles = GasState_CalculateMoles_Ideal(STANDARD_PRESSURE_KPA, totalVolumeCubicM, temperatureK);
+    
+    if (totalMoles <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    molFraction = moles / totalMoles;
+    
+    ppm = molFraction / PPM_TO_MOL_RATIO;
+    
+    return ppm;
+}
+
+void Storage_CalculateFromPressure(Storage_Calculation_t* calc, 
+                                     uint16_t currentPressureKPa,
+                                     uint16_t targetPressureKPa,
+                                     float storageVolumeLiters,
+                                     float temperatureK)
+{
+    float volumeCubicM;
+    float currentMoles, targetMoles, neededMoles;
+    
+    if (calc == NULL)
+    {
+        return;
+    }
+    
+    memset(calc, 0, sizeof(Storage_Calculation_t));
+    
+    if (storageVolumeLiters <= 0.0f)
+    {
+        storageVolumeLiters = PRECHARGE_STORAGE_VOLUME_L;
+    }
+    
+    if (temperatureK <= 0.0f)
+    {
+        temperatureK = ROOM_TEMPERATURE_K;
+    }
+    
+    volumeCubicM = storageVolumeLiters * LITERS_TO_CUBIC_METERS;
+    
+    currentMoles = GasState_CalculateMoles_Real(
+        (float)currentPressureKPa,
+        volumeCubicM,
+        temperatureK,
+        PRECHARGE_CO2_COMPRESSIBILITY
+    );
+    
+    targetMoles = GasState_CalculateMoles_Real(
+        (float)targetPressureKPa,
+        volumeCubicM,
+        temperatureK,
+        PRECHARGE_CO2_COMPRESSIBILITY
+    );
+    
+    if (targetMoles > currentMoles)
+    {
+        neededMoles = targetMoles - currentMoles;
+    }
+    else
+    {
+        neededMoles = 0.0f;
+    }
+    
+    calc->currentMassGrams = GasState_MolesToGrams(currentMoles, CO2_MOLAR_MASS_G_PER_MOL);
+    calc->targetMassGrams = GasState_MolesToGrams(targetMoles, CO2_MOLAR_MASS_G_PER_MOL);
+    calc->neededMassGrams = GasState_MolesToGrams(neededMoles, CO2_MOLAR_MASS_G_PER_MOL);
+    
+    calc->currentVolumeSTP = currentMoles * 22.4f;
+    calc->targetVolumeSTP = targetMoles * 22.4f;
+    
+    calc->targetPressureKPa = targetPressureKPa;
+    calc->isValid = 1;
+}
+
+uint16_t Storage_CalculatePressureFromNeed(float neededMassGrams,
+                                             float currentMassGrams,
+                                             float storageVolumeLiters,
+                                             float temperatureK)
+{
+    float volumeCubicM;
+    float currentMoles, neededMoles, targetMoles;
+    float targetPressureKPa;
+    
+    if (storageVolumeLiters <= 0.0f)
+    {
+        storageVolumeLiters = PRECHARGE_STORAGE_VOLUME_L;
+    }
+    
+    if (temperatureK <= 0.0f)
+    {
+        temperatureK = ROOM_TEMPERATURE_K;
+    }
+    
+    volumeCubicM = storageVolumeLiters * LITERS_TO_CUBIC_METERS;
+    
+    currentMoles = GasState_GramsToMoles(currentMassGrams, CO2_MOLAR_MASS_G_PER_MOL);
+    neededMoles = GasState_GramsToMoles(neededMassGrams, CO2_MOLAR_MASS_G_PER_MOL);
+    
+    targetMoles = currentMoles + neededMoles;
+    
+    targetPressureKPa = GasState_CalculatePressure_Real(
+        targetMoles,
+        volumeCubicM,
+        temperatureK,
+        PRECHARGE_CO2_COMPRESSIBILITY
+    );
+    
+    if (targetPressureKPa > (float)PRECHARGE_STORAGE_MAX_PRESSURE)
+    {
+        targetPressureKPa = (float)PRECHARGE_STORAGE_MAX_PRESSURE;
+    }
+    
+    if (targetPressureKPa < (float)PRECHARGE_STORAGE_MIN_PRESSURE)
+    {
+        targetPressureKPa = (float)PRECHARGE_STORAGE_MIN_PRESSURE;
+    }
+    
+    return (uint16_t)(targetPressureKPa + 0.5f);
+}
+
+float Precharge_CalculateCO2MassFromPPM(float ppmDiff, float greenhouseVolumeCubicM)
+{
+    float moles;
+    float massGrams;
+    
+    if (ppmDiff <= 0.0f || greenhouseVolumeCubicM <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    moles = GasState_PPMToMoles(ppmDiff, greenhouseVolumeCubicM, ROOM_TEMPERATURE_K);
+    
+    massGrams = GasState_MolesToGrams(moles, CO2_MOLAR_MASS_G_PER_MOL);
+    
+    return massGrams;
+}
+
+float Precharge_CalculatePPMDiffFromMass(float massGrams, float greenhouseVolumeCubicM)
+{
+    float moles;
+    float ppm;
+    
+    if (massGrams <= 0.0f || greenhouseVolumeCubicM <= 0.0f)
+    {
+        return 0.0f;
+    }
+    
+    moles = GasState_GramsToMoles(massGrams, CO2_MOLAR_MASS_G_PER_MOL);
+    
+    ppm = GasState_MolesToPPM(moles, greenhouseVolumeCubicM, ROOM_TEMPERATURE_K);
+    
+    return ppm;
+}
+
+Storage_Calculation_t* Precharge_GetLastCalculation(void)
+{
+    return &g_lastStorageCalculation;
+}
+
+uint16_t Precharge_CalculateStorageNeed_New(float co2NeedGrams)
+{
+    uint16_t currentPressure;
+    float currentMass;
+    float volumeCubicM;
+    float currentMoles;
+    
+    currentPressure = g_Precharge_Handle.storage.currentPressure;
+    
+    volumeCubicM = PRECHARGE_STORAGE_VOLUME_L * LITERS_TO_CUBIC_METERS;
+    
+    currentMoles = GasState_CalculateMoles_Real(
+        (float)currentPressure,
+        volumeCubicM,
+        ROOM_TEMPERATURE_K,
+        PRECHARGE_CO2_COMPRESSIBILITY
+    );
+    
+    currentMass = GasState_MolesToGrams(currentMoles, CO2_MOLAR_MASS_G_PER_MOL);
+    
+    return Storage_CalculatePressureFromNeed(
+        co2NeedGrams,
+        currentMass,
+        PRECHARGE_STORAGE_VOLUME_L,
+        ROOM_TEMPERATURE_K
+    );
+}
+
+float Precharge_EstimateCO2Need_New(Weather_Daily_t* forecast)
+{
+    float totalPPMDiff = 0.0f;
+    float totalMassGrams = 0.0f;
+    uint8_t i;
+    
+    if (forecast == NULL)
+    {
+        totalPPMDiff = (PRECHARGE_CO2_TARGET_PPM - PRECHARGE_CO2_BASE_PPM) * 8.0f;
+    }
+    else
+    {
+        for (i = 0; i < forecast->hourlyCount; i++)
+        {
+            if (forecast->hourlyData[i].estimatedLux > NIGHT_MODE_LIGHT_THRESHOLD)
+            {
+                totalPPMDiff += (PRECHARGE_CO2_TARGET_PPM - PRECHARGE_CO2_BASE_PPM);
+            }
+        }
+    }
+    
+    totalMassGrams = Precharge_CalculateCO2MassFromPPM(totalPPMDiff, GREENHOUSE_VOLUME_CUBIC_M);
+    
+    return totalMassGrams;
+}

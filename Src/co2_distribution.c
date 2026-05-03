@@ -369,6 +369,125 @@ void CO2_Heatmap_Interpolate(CO2_Heatmap_t* heatmap)
     }
 }
 
+float IDW_CalculateDistance(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2)
+{
+    int32_t dx = (int32_t)x2 - (int32_t)x1;
+    int32_t dy = (int32_t)y2 - (int32_t)y1;
+    
+    return sqrtf((float)(dx * dx + dy * dy));
+}
+
+float IDW_CalculateWeight(float distance, float powerParam)
+{
+    if (distance < IDW_MIN_DISTANCE)
+    {
+        distance = IDW_MIN_DISTANCE;
+    }
+    
+    return 1.0f / powf(distance, powerParam);
+}
+
+uint16_t IDW_InterpolatePoint(uint16_t targetX, uint16_t targetY,
+                                CO2_DiffusionSensor_t* sensors, uint8_t sensorCount)
+{
+    float weightSum = 0.0f;
+    float weightedSum = 0.0f;
+    uint8_t validCount = 0;
+    uint8_t i;
+    
+    if (sensors == NULL || sensorCount == 0)
+    {
+        return 400;
+    }
+    
+    for (i = 0; i < sensorCount; i++)
+    {
+        if (sensors[i].enabled)
+        {
+            float distance = IDW_CalculateDistance(
+                targetX, targetY,
+                sensors[i].xPos, sensors[i].yPos
+            );
+            
+            if (distance < 1.0f)
+            {
+                return sensors[i].currentCO2;
+            }
+            
+            float weight = IDW_CalculateWeight(distance, IDW_POWER_PARAMETER);
+            
+            weightSum += weight;
+            weightedSum += weight * (float)sensors[i].currentCO2;
+            validCount++;
+        }
+    }
+    
+    if (validCount == 0)
+    {
+        return 400;
+    }
+    
+    if (weightSum > 0.0f)
+    {
+        return (uint16_t)(weightedSum / weightSum + 0.5f);
+    }
+    
+    return 400;
+}
+
+void CO2_Heatmap_InterpolateIDW(CO2_Heatmap_t* heatmap, CO2_DiffusionSensor_t* sensors, uint8_t count)
+{
+    uint8_t i;
+    uint16_t minVal = 0xFFFF;
+    uint16_t maxVal = 0;
+    uint32_t totalVal = 0;
+    uint16_t gridX, gridY;
+    
+    if (heatmap == NULL || sensors == NULL)
+    {
+        return;
+    }
+    
+    for (i = 0; i < CO2_SENSOR_MAX_LOCATIONS; i++)
+    {
+        gridX = (uint16_t)((heatmap->cells[i].col + 1) * 250);
+        gridY = (uint16_t)((heatmap->cells[i].row + 1) * 250);
+        
+        uint8_t j;
+        uint8_t hasSensor = 0;
+        
+        for (j = 0; j < count; j++)
+        {
+            if (sensors[j].enabled && sensors[j].location == heatmap->cells[i].location)
+            {
+                heatmap->cells[i].co2Value = sensors[j].currentCO2;
+                hasSensor = 1;
+                break;
+            }
+        }
+        
+        if (!hasSensor)
+        {
+            heatmap->cells[i].co2Value = IDW_InterpolatePoint(gridX, gridY, sensors, count);
+        }
+        
+        if (heatmap->cells[i].co2Value < minVal)
+        {
+            minVal = heatmap->cells[i].co2Value;
+        }
+        if (heatmap->cells[i].co2Value > maxVal)
+        {
+            maxVal = heatmap->cells[i].co2Value;
+        }
+        totalVal += heatmap->cells[i].co2Value;
+    }
+    
+    heatmap->minValue = minVal;
+    heatmap->maxValue = maxVal;
+    heatmap->avgValue = (uint16_t)(totalVal / CO2_SENSOR_MAX_LOCATIONS);
+    heatmap->updateTime = uwTick;
+}
+
 uint16_t CO2_Heatmap_GetValueAt(CO2_Heatmap_t* heatmap, uint8_t row, uint8_t col)
 {
     uint8_t i;
@@ -623,10 +742,18 @@ uint16_t CO2_Distribution_GetAverage(void)
     return (uint16_t)(sum / count);
 }
 
+extern uint8_t g_currentVentilationSpeed;
+
 uint8_t Leakage_DetectByGradient(void)
 {
     uint8_t i;
     uint8_t leakDetected = 0;
+    float dynamicThreshold;
+    
+    dynamicThreshold = Leakage_CalculateDynamicThreshold(
+        g_currentVentilationSpeed, 
+        GREENHOUSE_VOLUME_CUBIC_M
+    );
     
     for (i = 0; i < CO2_SENSOR_COUNT; i++)
     {
@@ -634,7 +761,7 @@ uint8_t Leakage_DetectByGradient(void)
         {
             float rate = CO2_Distribution_GetRateOfChange(i);
             
-            if (rate > 50.0f)
+            if (rate > dynamicThreshold)
             {
                 uint16_t co2Diff = (uint16_t)((int16_t)g_CO2_Distribution_Handle.sensors[i].currentCO2 - 
                                                (int16_t)g_CO2_Distribution_Handle.referenceCO2);
@@ -697,6 +824,64 @@ Leakage_Level_t Leakage_EvaluateLevel(uint16_t co2Diff, int16_t gradient)
     }
     
     return LEAKAGE_NONE;
+}
+
+float Leakage_CalculateDynamicThreshold(uint8_t ventilationSpeed, float greenhouseVolume)
+{
+    float threshold = LEAKAGE_GRADIENT_BASE_THRESHOLD;
+    float volumeFactor;
+    float ventilationFactor;
+    
+    if (greenhouseVolume <= 0.0f)
+    {
+        greenhouseVolume = GREENHOUSE_VOLUME_CUBIC_M;
+    }
+    
+    volumeFactor = 1.0f / (greenhouseVolume / 100.0f);
+    if (volumeFactor < 0.3f) volumeFactor = 0.3f;
+    if (volumeFactor > 2.0f) volumeFactor = 2.0f;
+    
+    if (ventilationSpeed == 0)
+    {
+        ventilationFactor = 2.0f;
+    }
+    else if (ventilationSpeed < VENTILATION_LOW_SPEED_THRESHOLD)
+    {
+        ventilationFactor = 1.5f;
+    }
+    else
+    {
+        ventilationFactor = 1.0f;
+    }
+    
+    threshold *= volumeFactor * ventilationFactor;
+    
+    if (threshold > LEAKAGE_MAX_THRESHOLD)
+    {
+        threshold = LEAKAGE_MAX_THRESHOLD;
+    }
+    
+    return threshold;
+}
+
+uint8_t Leakage_DetectDynamic(float rate, uint8_t ventilationSpeed)
+{
+    float dynamicThreshold = Leakage_CalculateDynamicThreshold(ventilationSpeed, GREENHOUSE_VOLUME_CUBIC_M);
+    
+    if (rate > dynamicThreshold)
+    {
+        return 1;
+    }
+    
+    return 0;
+}
+
+static uint8_t g_currentVentilationSpeed = 0;
+
+void Leakage_SetVentilationSpeed(uint8_t speed)
+{
+    if (speed > 100) speed = 100;
+    g_currentVentilationSpeed = speed;
 }
 
 uint8_t Leakage_Detect(void)

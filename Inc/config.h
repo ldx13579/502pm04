@@ -7,10 +7,35 @@ extern "C" {
 
 #include "stm32f10x.h"
 
-#define FIRMWARE_VERSION        "V2.1.0"
-#define FIRMWARE_DATE           "2024-05-03"
+#define FIRMWARE_VERSION        "V2.2.0"
+#define FIRMWARE_DATE           "2026-05-03"
 
 #define NIGHT_MODE_LIGHT_THRESHOLD     50.0f
+
+#define IDW_POWER_PARAMETER             2.0f
+#define IDW_MIN_DISTANCE                10.0f
+#define IDW_MAX_SENSOR_COUNT            9
+
+#define LEAKAGE_GRADIENT_BASE_THRESHOLD 50.0f
+#define LEAKAGE_MAX_THRESHOLD           200.0f
+#define VENTILATION_LOW_SPEED_THRESHOLD 30
+
+#define GREENHOUSE_VOLUME_CUBIC_M       150.0f
+#define GREENHOUSE_AIR_CHANGE_RATE_MIN  0.5f
+#define GREENHOUSE_AIR_CHANGE_RATE_MAX  5.0f
+
+#define PRECHARGE_STORAGE_VOLUME_L      50.0f
+#define PRECHARGE_CO2_DENSITY_STP       1.977f
+#define PRECHARGE_CO2_COMPRESSIBILITY   0.994f
+#define STANDARD_PRESSURE_KPA           101.325f
+#define STANDARD_TEMPERATURE_K          273.15f
+#define ROOM_TEMPERATURE_K              298.15f
+
+#define PWM_TIM_PRESCALER               71
+#define PWM_TIM_PERIOD                  19999
+#define PWM_DUTY_CYCLE_MIN              500
+#define PWM_DUTY_CYCLE_MAX              2500
+#define PWM_ANGLE_TO_DUTY_SCALE         11.111f
 #define NIGHT_MODE_SUNSET_HOUR         18
 #define NIGHT_MODE_SUNRISE_HOUR        6
 

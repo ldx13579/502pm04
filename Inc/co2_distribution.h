@@ -136,10 +136,19 @@ void CO2_Heatmap_Interpolate(CO2_Heatmap_t* heatmap);
 uint16_t CO2_Heatmap_GetValueAt(CO2_Heatmap_t* heatmap, uint8_t row, uint8_t col);
 uint8_t CO2_Heatmap_GetColorIndex(uint16_t value, uint16_t minVal, uint16_t maxVal);
 
+float IDW_CalculateDistance(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2);
+float IDW_CalculateWeight(float distance, float powerParam);
+uint16_t IDW_InterpolatePoint(uint16_t targetX, uint16_t targetY,
+                                CO2_DiffusionSensor_t* sensors, uint8_t sensorCount);
+void CO2_Heatmap_InterpolateIDW(CO2_Heatmap_t* heatmap, CO2_DiffusionSensor_t* sensors, uint8_t count);
+
 uint8_t Leakage_Detect(void);
 uint8_t Leakage_DetectByGradient(void);
 uint8_t Leakage_DetectByDistribution(void);
 Leakage_Level_t Leakage_EvaluateLevel(uint16_t co2Diff, int16_t gradient);
+float Leakage_CalculateDynamicThreshold(uint8_t ventilationSpeed, float greenhouseVolume);
+uint8_t Leakage_DetectDynamic(float rate, uint8_t ventilationSpeed);
+void Leakage_SetVentilationSpeed(uint8_t speed);
 void Leakage_Clear(void);
 void Leakage_Confirm(uint8_t leakIndex);
 void Leakage_FalseAlarm(uint8_t leakIndex);

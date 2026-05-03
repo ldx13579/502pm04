@@ -7,6 +7,7 @@ extern "C" {
 
 #include "stm32f10x.h"
 #include "weather_api.h"
+#include "config.h"
 
 #define PRECHARGE_STORAGE_MAX_PRESSURE    1000
 #define PRECHARGE_STORAGE_MIN_PRESSURE    100
@@ -21,6 +22,36 @@ extern "C" {
 
 #define PRECHARGE_PEAK_HOUR_START         8
 #define PRECHARGE_PEAK_HOUR_END           22
+
+#define CO2_MOLAR_MASS_G_PER_MOL          44.01f
+#define GAS_CONSTANT_R                    8.314f
+#define PPM_TO_MOL_RATIO                  0.000001f
+#define LITERS_TO_CUBIC_METERS            0.001f
+#define KPA_TO_PA                         1000.0f
+
+typedef enum {
+    GAS_STATE_IDEAL = 0,
+    GAS_STATE_REAL
+} Gas_State_Model_t;
+
+typedef struct {
+    float pressureKPa;
+    float volumeCubicM;
+    float temperatureK;
+    float moles;
+    float massGrams;
+    float compressibilityFactor;
+} Gas_State_t;
+
+typedef struct {
+    float currentMassGrams;
+    float targetMassGrams;
+    float neededMassGrams;
+    float currentVolumeSTP;
+    float targetVolumeSTP;
+    uint16_t targetPressureKPa;
+    uint8_t isValid;
+} Storage_Calculation_t;
 
 typedef enum {
     PRECHARGE_OK = 0,
@@ -129,6 +160,34 @@ void Precharge_Process(void);
 
 void Precharge_GenerateDemoSchedule(void);
 uint8_t Precharge_GetRemainingTime(uint8_t currentHour);
+
+void GasState_Init(Gas_State_t* gasState);
+float GasState_CalculateMoles_Ideal(float pressureKPa, float volumeCubicM, float temperatureK);
+float GasState_CalculatePressure_Ideal(float moles, float volumeCubicM, float temperatureK);
+float GasState_CalculateMoles_Real(float pressureKPa, float volumeCubicM, float temperatureK, float compressibility);
+float GasState_CalculatePressure_Real(float moles, float volumeCubicM, float temperatureK, float compressibility);
+
+float GasState_MolesToGrams(float moles, float molarMass);
+float GasState_GramsToMoles(float grams, float molarMass);
+
+float GasState_PPMToMoles(float ppm, float totalVolumeCubicM, float temperatureK);
+float GasState_MolesToPPM(float moles, float totalVolumeCubicM, float temperatureK);
+
+void Storage_CalculateFromPressure(Storage_Calculation_t* calc, 
+                                     uint16_t currentPressureKPa,
+                                     uint16_t targetPressureKPa,
+                                     float storageVolumeLiters,
+                                     float temperatureK);
+
+uint16_t Storage_CalculatePressureFromNeed(float neededMassGrams,
+                                             float currentMassGrams,
+                                             float storageVolumeLiters,
+                                             float temperatureK);
+
+float Precharge_CalculateCO2MassFromPPM(float ppmDiff, float greenhouseVolumeCubicM);
+float Precharge_CalculatePPMDiffFromMass(float massGrams, float greenhouseVolumeCubicM);
+
+Storage_Calculation_t* Precharge_GetLastCalculation(void);
 
 #ifdef __cplusplus
 }
